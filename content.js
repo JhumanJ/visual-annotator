@@ -43,6 +43,30 @@
   let lastSeverity = "important";
   let annotations = [];
   let nextId = 1;
+  const annotationsKey = "savedAnnotations:" + location.origin;
+  const annotationsReady = chrome.storage.local.get(annotationsKey).then((result) => {
+    annotations = (result[annotationsKey] || []).map((a) => ({ ...a, element: null }));
+    nextId = Math.max(0, ...annotations.map((a) => a.id)) + 1;
+    if (annotations.length) showToolbar();
+    syncMarkers(); updateBadge(); updateFabBadge();
+  });
+
+  function saveAnnotations() {
+    // DOM nodes cannot be serialized. Screenshots already saved on disk need
+    // only their path, keeping the browser storage small.
+    const saved = annotations.map(({ element, ...a }) => ({
+      ...a, screenshot: a.screenshotPath ? null : a.screenshot,
+    }));
+    chrome.storage.local.set({ [annotationsKey]: saved }).catch((error) => {
+      console.error("[visual-annotator] Could not save annotations", error);
+      alert("Visual Annotator: annotations could not be saved. Copy them before leaving this page.");
+    });
+  }
+
+  function pageKey(url) {
+    // Preserve query strings and hashes: they can identify distinct SPA pages.
+    return new URL(url).href;
+  }
 
   // Element picker
   let hoverStack = [];
@@ -69,6 +93,44 @@
   let dragging = false;
   let dragOffset = { x: 0, y: 0 };
   let minimized = false;
+
+  function getAccessibilityContext(el) {
+    return Object.fromEntries(["role", "aria-label", "aria-describedby", "data-testid", "data-test", "name", "type"]
+      .map((name) => [name, el.getAttribute(name)]).filter(([, value]) => value !== null));
+  }
+
+  function getComponentContext(el) {
+    return new Promise((resolve) => {
+      const requestId = crypto.randomUUID();
+      const finish = (context) => {
+        clearTimeout(timer);
+        window.removeEventListener("message", receive);
+        el.removeAttribute("data-va-component-request");
+        resolve(context);
+      };
+      const receive = (event) => {
+        if (event.source !== window || event.data?.type !== "__VA_COMPONENT_RESULT__" ||
+            event.data.requestId !== requestId) return;
+        // Treat page-world data as untrusted; only accept bounded metadata.
+        const c = event.data.context;
+        if (!c || !["Vue 2", "Vue 3"].includes(c.framework) || !Array.isArray(c.components)) {
+          finish(null); return;
+        }
+        finish({
+          framework: c.framework,
+          components: c.components.slice(0, 12).map((item) => ({
+            name: String(item?.name || "Anonymous").slice(0, 200),
+            file: typeof item?.file === "string" ? item.file.slice(0, 1000) : null,
+          })),
+          propNames: Array.isArray(c.propNames) ? c.propNames.slice(0, 50).map((p) => String(p).slice(0, 100)) : [],
+        });
+      };
+      const timer = setTimeout(() => finish(null), 400);
+      window.addEventListener("message", receive);
+      el.setAttribute("data-va-component-request", requestId);
+      el.dispatchEvent(new Event("__va_component_request__", { bubbles: true }));
+    });
+  }
 
   // ─── Styles ──────────────────────────────────────────────────────────
 
@@ -743,8 +805,10 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     q("#cancel").addEventListener("click", closePopup);
     q("#submit").addEventListener("click", () => submitAnnotation(el, existing));
 
-    if (q("#remove")) q("#remove").addEventListener("click", () => {
+    if (q("#remove")) q("#remove").addEventListener("click", async () => {
+      await annotationsReady;
       annotations = annotations.filter((a) => a !== existing);
+      saveAnnotations();
       closePopup(); syncMarkers(); updateBadge(); updateFabBadge();
     });
 
@@ -788,7 +852,8 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     currentScreenshotPath = null;
   }
 
-  function submitAnnotation(el, existing) {
+  async function submitAnnotation(el, existing) {
+    await annotationsReady;
     if (!popupHost) return;
     const shadow = popupHost.shadowRoot;
     const comment = shadow.querySelector("#comment").value.trim();
@@ -799,9 +864,14 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     lastSeverity = severity;
 
 
+    const componentContext = await getComponentContext(el);
+    // The popup may have been dismissed while metadata was being read.
+    if (!popupHost || popupHost.shadowRoot !== shadow) return;
     const rect = el.getBoundingClientRect();
 
     if (existing) {
+      existing.componentContext = componentContext;
+      existing.accessibility = getAccessibilityContext(el);
       existing.comment = comment;
       existing.intent = intent;
       existing.severity = severity;
@@ -812,6 +882,8 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     } else {
       annotations.push({
         id: nextId++,
+        componentContext,
+        accessibility: getAccessibilityContext(el),
         element: el,
         selector: genSelector(el),
         tag: el.tagName.toLowerCase(),
@@ -835,6 +907,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
       });
     }
 
+    saveAnnotations();
     closePopup();
     syncMarkers();
     updateBadge();
@@ -849,7 +922,11 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     markersContainer.innerHTML = "";
 
     annotations.forEach((a, i) => {
-      if (!a.element || !document.contains(a.element)) return;
+      if (pageKey(a.url) !== pageKey(location.href)) return;
+      if (!a.element || !document.contains(a.element)) {
+        try { a.element = document.querySelector(a.selector); } catch { return; }
+      }
+      if (!a.element || isOurs(a.element)) return;
       const r = a.element.getBoundingClientRect();
       const marker = document.createElement("div");
       marker.className = `va-marker${a.screenshot ? " has-screenshot" : ""}`;
@@ -868,6 +945,13 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
   }
   window.addEventListener("scroll", scheduleSyncMarkers, true);
   window.addEventListener("resize", scheduleSyncMarkers);
+  // SPAs can replace annotated elements without a document navigation.
+  const pageObserver = new MutationObserver((mutations) => {
+    if (mutations.some((m) => !isOurs(m.target))) scheduleSyncMarkers();
+  });
+  pageObserver.observe(document.body, { childList: true, subtree: true });
+  window.addEventListener("popstate", scheduleSyncMarkers);
+  window.addEventListener("hashchange", scheduleSyncMarkers);
 
   // ─── Shopify Section Detection ───────────────────────────────────────
 
@@ -1020,14 +1104,10 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
   // ─── Copy Markdown ──────────────────────────────────────────────────
 
   function exportMarkdown() {
-    const url = window.location.href;
     const vw = window.innerWidth, vh = window.innerHeight;
-    const now = new Date().toISOString();
 
     let md = `# Visual Feedback — ${document.title}\n`;
-    md += `**URL:** ${url}\n`;
-    md += `**Viewport:** ${vw}×${vh}\n`;
-    md += `**Date:** ${now}\n\n`;
+    md += `**Viewport:** ${vw}×${vh}\n\n`;
 
     if (!annotations.length) { md += "*No annotations*\n"; return md; }
 
@@ -1037,6 +1117,18 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
       const label = a.idAttr ? `#${a.idAttr}` : `${a.tag}${a.classes[0] ? "." + a.classes[0] : ""}`;
       md += `## ${i + 1}. \`${label}\` [${a.intent} · ${a.severity}]\n\n`;
       if (a.comment) md += `- **Comment:** ${a.comment}\n`;
+      if (a.componentContext) {
+        const c = a.componentContext;
+        md += `- **Framework:** ${c.framework}\n`;
+        md += `- **Component hierarchy (nearest first):** ${c.components.map((item) => item.name).join(" → ")}\n`;
+        c.components.forEach((item) => {
+          if (item.file) md += `- **Component source (${item.name}):** ${item.file}\n`;
+        });
+        if (c.propNames.length) md += `- **Prop names:** ${c.propNames.join(", ")}\n`;
+      }
+      if (a.accessibility && Object.keys(a.accessibility).length) {
+        md += `- **Element attributes:** ${JSON.stringify(a.accessibility)}\n`;
+      }
       if (a.shopifySection?.file) md += `- **Shopify Section:** \`${a.shopifySection.file}\`\n`;
       if (a.url) md += `- **URL:** ${a.url}\n`;
       md += `- **Element:** \`<${a.tag}${a.idAttr ? ` id="${a.idAttr}"` : ""}${a.classes.length ? ` class="${a.classes.join(" ")}"` : ""}>\`\n`;
@@ -1056,6 +1148,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
   }
 
   async function copyMarkdown() {
+    await annotationsReady;
     const md = exportMarkdown();
     try {
       await navigator.clipboard.writeText(md);
@@ -1130,8 +1223,10 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
 
   // ─── Clear ───────────────────────────────────────────────────────────
 
-  function clearAll() {
+  async function clearAll() {
+    await annotationsReady;
     annotations = [];
+    saveAnnotations();
     syncMarkers(); updateBadge(); updateFabBadge();
   }
 

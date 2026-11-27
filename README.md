@@ -34,6 +34,18 @@ Annotate elements, capture screenshots, copy browser console logs, and paste eve
 
 No backend. No framework dependency. Works on every website.
 
+## Additions in this fork
+
+- Annotations are saved locally per origin and restored after navigation or reload.
+- Copy includes annotations from all pages on that origin; Clear removes the saved set.
+- Markers reconnect to elements on their original URL, including dynamically rendered pages.
+- Vue 2/3 metadata includes component ancestry, source paths when exposed, and prop names (not values).
+- Accessibility and test attributes are included in Markdown.
+- The Markdown header omits the date and global URL; each annotation retains its own URL.
+
+Vue metadata depends on what the application exposes, especially in production builds.
+Avoid editing annotations in multiple tabs on the same origin simultaneously: each tab saves its own snapshot.
+
 ## Demo
 
 https://github.com/user-attachments/assets/c954c6cb-d978-4980-a194-51a8702903c3
