@@ -43,6 +43,8 @@
   let lastSeverity = "important";
   let annotations = [];
   let nextId = 1;
+  const historyKey = "annotationHistory:" + location.origin;
+  let copyingAnnotations = false;
   const annotationsKey = "savedAnnotations:" + location.origin;
   const annotationsReady = chrome.storage.local.get(annotationsKey).then((result) => {
     annotations = (result[annotationsKey] || []).map((a) => ({ ...a, element: null }));
@@ -231,8 +233,22 @@
   padding: 0 3px; line-height: 1;
 }
 
+#va-wrap { display:flex; justify-content:flex-end; align-items:flex-end; }
+.toolbar { transform-origin:bottom right; animation:va-expand 160ms ease-out; }
 .minimized .toolbar { display: none; }
-.minimized .fab { display: flex; }
+.minimized .fab { display: flex; animation:va-collapse 160ms ease-out; }
+@keyframes va-expand {
+  from { opacity:0; transform:translateY(6px) scale(.96); }
+  to { opacity:1; transform:translateY(0) scale(1); }
+}
+@keyframes va-collapse {
+  from { opacity:0; transform:translateY(-5px) scale(.88); }
+  to { opacity:1; transform:translateY(0) scale(1); }
+}
+@media(prefers-reduced-motion:reduce) {
+  .toolbar, .minimized .fab { animation:none; }
+  .fab { transition:none; }
+}
   `;
 
   const POPUP_CSS = `
@@ -478,9 +494,10 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
       consoleBtn = makeBtn(ICONS.console, "Copy console logs", () => copyConsoleLogs());
       const clearBtn = makeBtn(ICONS.clear, "Clear all (X)", () => clearAll());
       clearBtn.classList.add("danger");
+      const historyBtn = makeBtn("↶", "Restore a copied batch", () => showHistory(historyBtn));
       const minBtn = makeBtn(ICONS.minimize, "Minimize", () => setMinimized(true));
 
-      bar.append(annotateBtn, mkDiv(), copyBtn, consoleBtn, mkDiv(), clearBtn, mkDiv(), minBtn);
+      bar.append(annotateBtn, mkDiv(), copyBtn, historyBtn, consoleBtn, mkDiv(), clearBtn, mkDiv(), minBtn);
 
       // FAB
       const fab = document.createElement("button");
@@ -536,10 +553,29 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
   }
 
   function setMinimized(v) {
-    minimized = v;
+    if (minimized === v || !toolbarHost) return;
     const wrap = toolbarShadow?.getElementById("va-wrap");
-    if (wrap) wrap.className = v ? "minimized" : "";
+    if (!wrap) return;
+    // Dragging uses top/left. Re-anchor to the current bottom/right before
+    // changing height, so collapsing never jumps to the top of the bar.
+    const rect = toolbarHost.getBoundingClientRect();
+    Object.assign(toolbarHost.style, {
+      top: "auto", left: "auto",
+      bottom: `${Math.max(8, window.innerHeight - rect.bottom)}px`,
+      right: `${Math.max(8, window.innerWidth - rect.right)}px`,
+    });
+    closeHistory?.(false);
+    if (v) {
+      if (isAnnotating) toggleAnnotateMode();
+      closePopup();
+    }
+    minimized = v;
+    wrap.className = v ? "minimized" : "";
+    // Keep the expanded bar within the viewport after a resize while collapsed.
+    const expanded = toolbarHost.getBoundingClientRect();
+    if (expanded.top < 8) toolbarHost.style.bottom = `${Math.max(8, window.innerHeight - expanded.height - 8)}px`;
     updateFabBadge();
+    toolbarShadow.querySelector(v ? ".fab" : ".btn")?.focus({ preventScroll: true });
   }
 
   function updateFabBadge() {
@@ -761,7 +797,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
         </label>
       </div>
       <div class="screenshot-row" id="ss-slot"></div>
-      <textarea id="comment" placeholder="Describe the issue or desired change...">${esc(comment)}</textarea>
+      <textarea id="comment" placeholder="Describe the issue or desired change..." title="Enter to add · ${IS_MAC ? "⌘" : "Ctrl"}+Enter for a new line">${esc(comment)}</textarea>
       <div class="actions">
         ${existing ? `<button class="btn-secondary" id="remove" style="margin-right:auto;color:#ef4444;border-color:#ef4444;">Remove</button>` : ""}
         <button class="btn-secondary" id="cancel">Cancel</button>
@@ -836,7 +872,17 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     });
 
     popup.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { submitAnnotation(el, existing); e.preventDefault(); }
+      if (e.key === "Enter" && !e.isComposing && e.target === q("#comment")) {
+        if (e.metaKey || e.ctrlKey) {
+          e.preventDefault();
+          const input = e.target;
+          input.setRangeText("\n", input.selectionStart, input.selectionEnd, "end");
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        } else if (!e.shiftKey && !e.altKey) {
+          e.preventDefault();
+          submitAnnotation(el, existing);
+        }
+      }
       if (e.key === "Escape") { closePopup(); e.stopPropagation(); }
       e.stopPropagation();
     });
@@ -932,7 +978,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     syncMarkers();
     updateBadge();
     updateFabBadge();
-    if (autoCopyEnabled) copyMarkdown();
+    if (autoCopyEnabled) copyMarkdown({ offerClear: false });
   }
 
   // ─── Markers ─────────────────────────────────────────────────────────
@@ -1169,20 +1215,205 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     return md;
   }
 
-  async function copyMarkdown() {
+  async function copyMarkdown({ offerClear = true } = {}) {
+    if (copyingAnnotations) return;
+    copyingAnnotations = true;
+    try {
+      await performCopyMarkdown(offerClear);
+    } finally {
+      copyingAnnotations = false;
+    }
+  }
+
+  async function performCopyMarkdown(offerClear) {
     await annotationsReady;
+    const copiedAnnotations = annotations.slice();
     const md = exportMarkdown();
     try {
       await navigator.clipboard.writeText(md);
     } catch {
       const ta = document.createElement("textarea");
       ta.value = md; ta.style.cssText = "position:fixed;left:-9999px;top:-9999px";
-      document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove();
+      let copied = false;
+      try {
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+      } finally {
+        ta.remove();
+      }
+      if (!copied) {
+        alert("Copy failed. Your annotations have been kept. Please try again.");
+        return;
+      }
     }
     if (copyBtn) {
       copyBtn.innerHTML = ICONS.check;
       setTimeout(() => { copyBtn.innerHTML = ICONS.copy; }, 1500);
     }
+    if (offerClear && copiedAnnotations.length) {
+      try {
+        const stored = await chrome.storage.local.get(historyKey);
+        const history = stored[historyKey] || [];
+        const serialize = (items) => items.map(({ element, ...a }) => ({
+          ...a, screenshot: a.screenshotPath ? null : a.screenshot,
+        }));
+        const remaining = annotations.filter((a) => !copiedAnnotations.includes(a));
+        const batch = {
+          id: crypto.randomUUID(), createdAt: new Date().toISOString(),
+          title: document.title, markdown: md, annotations: serialize(copiedAnnotations),
+        };
+        // Archive and clear in the same write. Never clear if archiving fails.
+        await chrome.storage.local.set({
+          [historyKey]: [batch, ...history],
+          [annotationsKey]: serialize(remaining),
+        });
+        annotations = annotations.filter((a) => !copiedAnnotations.includes(a));
+        closePopup();
+        syncMarkers(); updateBadge(); updateFabBadge();
+      } catch (error) {
+        console.error("[visual-annotator] Archive failed", error);
+        alert("Copied, but archiving failed. Your annotations have been kept.");
+      }
+    }
+  }
+
+  let closeHistory = null;
+  async function showHistory(anchor) {
+    if (closeHistory) { closeHistory(); return; }
+    await annotationsReady;
+    const stored = await chrome.storage.local.get(historyKey);
+    const history = stored[historyKey] || [];
+    const host = document.createElement("div");
+    host.setAttribute("data-va", "history");
+    host.setAttribute("popover", "manual");
+    host.style.cssText = "position:fixed;inset:auto;margin:0;padding:0;border:0;background:transparent;z-index:2147483647;pointer-events:auto";
+    const shadow = host.attachShadow({ mode: "open" });
+    const panel = document.createElement("div");
+    const style = document.createElement("style");
+    style.textContent = `
+      :host { color-scheme:light dark; --bg:#fff; --fg:#202023; --muted:#71717a; --line:#e7e7eb; --hover:#f5f5f7; font:13px -apple-system,BlinkMacSystemFont,sans-serif; }
+      @media(prefers-color-scheme:dark) { :host { --bg:#222225; --fg:#f4f4f5; --muted:#a1a1aa; --line:#3a3a40; --hover:#303035; } }
+      * { box-sizing:border-box; }
+      .panel { width:min(340px,calc(100vw - 24px)); max-height:min(460px,calc(100vh - 24px)); overflow:auto; background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:14px; box-shadow:0 12px 40px #0003; }
+      header { display:flex; align-items:center; justify-content:space-between; padding:16px; position:sticky; top:0; background:var(--bg); border-bottom:1px solid var(--line); }
+      strong { font-size:14px; letter-spacing:-.2px; }
+      .subtitle { color:var(--muted); font-size:11px; margin-top:4px; }
+      button { font:inherit; cursor:pointer; color:var(--fg); border:1px solid var(--line); border-radius:7px; background:var(--bg); padding:6px 10px; }
+      button:hover { background:var(--hover); }
+      button:focus-visible { outline:2px solid #818cf8; outline-offset:2px; }
+      button:disabled { opacity:.5; cursor:wait; }
+      .close { border:0; font-size:20px; padding:0 5px; color:var(--muted); }
+      .row { padding:14px 16px; border-bottom:1px solid var(--line); }
+      .row:last-child { border-bottom:0; }
+      .meta { display:flex; justify-content:space-between; gap:8px; color:var(--muted); font-size:11px; margin-bottom:7px; }
+      .name { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .preview { color:var(--muted); font-size:12px; line-height:1.5; margin:5px 0 10px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+      .empty { text-align:center; padding:28px 20px; color:var(--muted); line-height:1.6; }
+    `;
+    shadow.append(style);
+    panel.className = "panel";
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", "Annotation history");
+    const title = document.createElement("strong");
+    title.textContent = "History";
+    const header = document.createElement("header");
+    const heading = document.createElement("div");
+    const subtitle = document.createElement("div");
+    subtitle.className = "subtitle";
+    subtitle.textContent = `${history.length} copied batch${history.length === 1 ? "" : "es"} · this site`;
+    heading.append(title, subtitle);
+    const close = document.createElement("button");
+    close.textContent = "×";
+    close.className = "close";
+    close.setAttribute("aria-label", "Close history");
+    close.onclick = () => dismiss();
+    header.append(heading, close);
+    panel.append(header);
+    if (!history.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty";
+      empty.textContent = "No batches yet. Copied annotations will appear here, ready to restore.";
+      panel.append(empty);
+    }
+    for (const batch of history) {
+      const row = document.createElement("div");
+      row.className = "row";
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      const date = document.createElement("span");
+      date.textContent = new Date(batch.createdAt).toLocaleString([], { month:"short", day:"numeric", hour:"2-digit", minute:"2-digit" });
+      const count = document.createElement("span");
+      count.textContent = `${batch.annotations.length} annotation${batch.annotations.length === 1 ? "" : "s"}`;
+      meta.append(date, count);
+      const label = document.createElement("div");
+      label.className = "name";
+      label.textContent = batch.title;
+      label.title = batch.title;
+      const preview = document.createElement("div");
+      preview.className = "preview";
+      preview.textContent = batch.annotations.map((a) => a.comment || a.text).filter(Boolean).join(" · ") || "Annotations without comments";
+      const restore = document.createElement("button");
+      restore.textContent = "Restore batch";
+      restore.style.cursor = "pointer";
+      restore.onclick = async () => {
+        restore.disabled = true;
+        // Restore as new annotations; keep the archived batch available.
+        const restored = batch.annotations.map((a) => ({ ...a, element: null, id: nextId++ }));
+        const combined = [...annotations, ...restored];
+        try {
+          await chrome.storage.local.set({ [annotationsKey]: combined.map(({ element, ...a }) => a) });
+          annotations.push(...restored);
+          syncMarkers(); updateBadge(); updateFabBadge();
+          dismiss();
+        } catch {
+          restore.disabled = false;
+          alert("Could not restore the batch. Please try again.");
+        }
+      };
+      row.append(meta, label, preview, restore);
+      panel.append(row);
+    }
+    shadow.append(panel);
+    for (const type of ["pointerdown", "mousedown", "click", "keydown", "focusin"]) {
+      host.addEventListener(type, (event) => event.stopPropagation());
+    }
+    const modal = document.querySelector('dialog[open], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]');
+    (modal || document.body).append(host);
+    host.showPopover?.();
+    const position = () => {
+      const r = anchor.getBoundingClientRect();
+      const width = host.getBoundingClientRect().width;
+      const height = host.getBoundingClientRect().height;
+      const left = r.left - width - 10;
+      host.style.left = `${Math.max(12, Math.min(left >= 12 ? left : r.right + 10, innerWidth - width - 12))}px`;
+      host.style.top = `${Math.max(12, Math.min(r.top, innerHeight - height - 12))}px`;
+    };
+    const outside = (event) => {
+      if (!event.composedPath().includes(host) && !event.composedPath().includes(anchor)) dismiss(false);
+    };
+    const escape = (event) => {
+      if (event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); dismiss(); }
+    };
+    const dismiss = (returnFocus = true) => {
+      host.remove();
+      document.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("keydown", escape, true);
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, true);
+      anchor.setAttribute("aria-expanded", "false");
+      closeHistory = null;
+      if (returnFocus) anchor.focus({ preventScroll: true });
+    };
+    closeHistory = dismiss;
+    anchor.setAttribute("aria-haspopup", "dialog");
+    anchor.setAttribute("aria-expanded", "true");
+    document.addEventListener("pointerdown", outside, true);
+    window.addEventListener("keydown", escape, true);
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    position();
+    close.focus({ preventScroll: true });
   }
 
   // ─── Console Capture ─────────────────────────────────────────────────
