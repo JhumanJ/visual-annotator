@@ -704,6 +704,14 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
 
     popupHost = document.createElement("div");
     popupHost.setAttribute("data-va", "popup");
+    // Keep the popup inside the modal's DOM subtree so focus traps and
+    // dismissable layers treat annotation controls as inside interactions.
+    const modal = el.closest('dialog, [role="dialog"], [role="alertdialog"]');
+    const popupParent = modal || document.body;
+    popupHost.style.pointerEvents = "auto";
+    for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "focusin", "focusout"]) {
+      popupHost.addEventListener(type, (event) => event.stopPropagation());
+    }
     const shadow = popupHost.attachShadow({ mode: "open" });
 
     const style = document.createElement("style");
@@ -841,8 +849,20 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     if (py + 420 > window.innerHeight) py = Math.max(8, window.innerHeight - 420);
     Object.assign(popupHost.style, { position: "fixed", zIndex: Z_POPUP, left: `${px}px`, top: `${py}px` });
 
-    document.body.appendChild(popupHost);
-    setTimeout(() => q("#comment")?.focus(), 50);
+    popupParent.appendChild(popupHost);
+    // A manual popover escapes modal transforms/clipping and native dialog's
+    // top layer without adding a backdrop or closing on outside clicks.
+    if (typeof popupHost.showPopover === "function") {
+      popupHost.setAttribute("popover", "manual");
+      Object.assign(popupHost.style, { margin: "0", padding: "0", border: "0", overflow: "visible", background: "transparent" });
+      popupHost.showPopover();
+    }
+    const openedPopup = popupHost;
+    const focusComment = () => {
+      if (popupHost === openedPopup) q("#comment")?.focus({ preventScroll: true });
+    };
+    focusComment();
+    requestAnimationFrame(focusComment);
   }
 
   function closePopup() {
