@@ -1119,12 +1119,14 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
       if (a.comment) md += `- **Comment:** ${a.comment}\n`;
       if (a.componentContext) {
         const c = a.componentContext;
-        md += `- **Framework:** ${c.framework}\n`;
-        md += `- **Component hierarchy (nearest first):** ${c.components.map((item) => item.name).join(" → ")}\n`;
-        c.components.forEach((item) => {
-          if (item.file) md += `- **Component source (${item.name}):** ${item.file}\n`;
-        });
-        if (c.propNames.length) md += `- **Prop names:** ${c.propNames.join(", ")}\n`;
+        const componentIndex = Math.max(0, c.components.findIndex((item) => item.file));
+        const component = c.components[componentIndex];
+        if (component) {
+          md += `- **Component:** ${component.name}${component.file ? ` (${component.file})` : ""}\n`;
+          // One application parent adds context without dumping framework wrappers.
+          const parent = c.components.slice(componentIndex + 1).find((item) => item.file);
+          if (parent) md += `- **Parent component:** ${parent.name} (${parent.file})\n`;
+        }
       }
       if (a.accessibility && Object.keys(a.accessibility).length) {
         md += `- **Element attributes:** ${JSON.stringify(a.accessibility)}\n`;
