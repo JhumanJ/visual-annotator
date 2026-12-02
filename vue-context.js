@@ -30,7 +30,8 @@
         current = version === 3 ? current.parent : current.$parent;
       }
       const props = version === 3 ? instance.props : instance.$options?.propsData;
-      context = { framework: 'Vue ' + version, components, propNames: Object.keys(props || {}).slice(0, 50) };
+      const isNuxt = version === 3 ? !!instance.appContext?.app?.$nuxt : !!instance.$nuxt;
+      context = { framework: 'Vue ' + version, isNuxt, components, propNames: Object.keys(props || {}).slice(0, 50) };
     }
     window.postMessage({ type: '__VA_COMPONENT_RESULT__', requestId, context }, '*');
   });

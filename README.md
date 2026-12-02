@@ -81,12 +81,10 @@ To update after pulling new changes:
 
 1. **Toggle toolbar** — Click the extension icon or press `Cmd+Shift+.` (Mac) / `Ctrl+Shift+.` (Windows/Linux)
 2. **Annotate** — Click the pen icon (or press `A`), then click any element on the page
-3. **Comment** — Optionally add a description, select intent and severity
-4. **Intent** — Choose Fix, Change, Question, Approve, or **Copy** (to grab the element's HTML DOM)
-5. **Screenshot** — Capture a cropped screenshot of the element directly in the annotation popup
-6. **Copy** — Click the copy icon to get all annotations as structured markdown in your clipboard
-6. **Console** — Click the terminal icon to copy all captured console logs as markdown
-7. **Paste** — Into any AI agent prompt
+3. **Comment** — Add an optional comment and press Enter to save. You can also capture a cropped screenshot.
+4. **Copy** — Click the copy icon to get all annotations as structured markdown in your clipboard
+5. **Console** — Click the terminal icon to copy all captured console logs as markdown
+6. **Paste** — Into any AI agent prompt
 
 ## Extension Popup
 
@@ -119,26 +117,11 @@ When annotation mode is active:
 - **Click a numbered marker** to edit an existing annotation
 - **Escape** to exit annotation mode
 
-## Copy Intent
+## Component names
 
-The **Copy** intent lets you grab the full HTML DOM of any element on the page. This is useful when you want an AI agent to understand the exact markup structure — for example to replicate a component, refactor HTML, or debug rendering issues.
+The annotation popup and Markdown heading show the nearest named Vue 2 or Vue 3 component when the page exposes it, typically in development. Otherwise they use the selected HTML element. The Markdown also includes the element's selector and the component's source path when available.
 
-When you select "Copy" as the intent, a checkbox appears: **Include full HTML DOM of element** (checked by default). The complete `outerHTML` of the selected element is then included in the markdown output as a fenced code block.
-
-```markdown
-## 1. `div.card` [copy · important]
-
-- **Comment:** Replicate this card component
-- **HTML:**
-```html
-<div class="card">
-  <h2>Title</h2>
-  <p>Content with <a href="#">links</a></p>
-</div>
-```
-
----
-```
+The popup shows the Vue or Nuxt mark when it detects the corresponding app. Marks are from [Vue.js Artworks](https://github.com/vuejs/art) (Evan You, CC BY-NC-SA 4.0 with additional permissions) and the [Nuxt Design Kit](https://nuxt.com/design-kit).
 
 ## Markdown Output
 
@@ -146,15 +129,14 @@ The copy button generates markdown like this:
 
 ```markdown
 # Visual Feedback — My App
-**URL:** https://myapp.com/dashboard
 **Viewport:** 1440x900
-**Date:** 2025-01-15T10:30:00.000Z
 
 ---
 
-## 1. `button.btn-primary` [fix · important]
+## 1. `SubmitButton`
 
 - **Comment:** The button should use the design system blue (#3B82F6), not green.
+- **Component file:** `src/components/SubmitButton.vue`
 - **URL:** https://myapp.com/dashboard
 - **Element:** `<button class="btn-primary">`
 - **Selector:** `main > div > button.btn-primary`

@@ -39,8 +39,6 @@
   let isAnnotating = false;
   let autoCopyEnabled = false;
   let autoScreenshotEnabled = false;
-  let lastIntent = "fix";
-  let lastSeverity = "important";
   let annotations = [];
   let nextId = 1;
   const historyKey = "annotationHistory:" + location.origin;
@@ -103,11 +101,13 @@
 
   function getComponentContext(el) {
     return new Promise((resolve) => {
-      const requestId = crypto.randomUUID();
+      const requestId = crypto.getRandomValues(new Uint32Array(4)).join("-");
       const finish = (context) => {
         clearTimeout(timer);
         window.removeEventListener("message", receive);
-        el.removeAttribute("data-va-component-request");
+        if (el.getAttribute("data-va-component-request") === requestId) {
+          el.removeAttribute("data-va-component-request");
+        }
         resolve(context);
       };
       const receive = (event) => {
@@ -120,8 +120,9 @@
         }
         finish({
           framework: c.framework,
+          isNuxt: c.isNuxt === true,
           components: c.components.slice(0, 12).map((item) => ({
-            name: String(item?.name || "Anonymous").slice(0, 200),
+            name: typeof item?.name === "string" ? item.name.trim().slice(0, 200) : "",
             file: typeof item?.file === "string" ? item.file.slice(0, 1000) : null,
           })),
           propNames: Array.isArray(c.propNames) ? c.propNames.slice(0, 50).map((p) => String(p).slice(0, 100)) : [],
@@ -132,6 +133,10 @@
       el.setAttribute("data-va-component-request", requestId);
       el.dispatchEvent(new Event("__va_component_request__", { bubbles: true }));
     });
+  }
+
+  function getNamedComponent(context) {
+    return context?.components?.find((component) => component.name && component.name !== "Anonymous");
   }
 
   // ─── Styles ──────────────────────────────────────────────────────────
@@ -265,19 +270,21 @@
   --bg: #1c1c1e; --bg2: #2c2c2e; --border: #3a3a3c;
   --text: #f4f4f5; --muted: #a1a1aa;
   --accent: #6366f1; --accent-h: #4f46e5;
-  --shadow: 0 4px 24px rgba(0,0,0,.5);
+  --framework-bg: #183229;
+  --shadow: 0 12px 32px rgba(0,0,0,.40), 0 2px 6px rgba(0,0,0,.22);
 }
 @media (prefers-color-scheme: light) {
   :host {
-    --bg: #ffffff; --bg2: #f8f8f8; --border: #e4e4e7;
-    --text: #18181b; --muted: #71717a;
-    --shadow: 0 4px 24px rgba(0,0,0,.12);
+    --bg: #ffffff; --bg2: #f8f8fb; --border: #e4e4eb;
+    --text: #202034; --muted: #626275;
+    --framework-bg: #e9f8f0;
+    --shadow: 0 12px 32px rgba(32,32,52,.12), 0 2px 6px rgba(32,32,52,.06);
   }
 }
 
 .popup {
-  width: 360px; background: var(--bg); border: 1px solid var(--border);
-  border-radius: 12px; box-shadow: var(--shadow); padding: 16px;
+  width: min(320px, calc(100vw - 24px)); background: var(--bg); border: 1px solid var(--border);
+  border-radius: 12px; box-shadow: var(--shadow); padding: 10px;
   font-size: 13px; color: var(--text);
   animation: pop .12s ease;
 }
@@ -285,42 +292,34 @@
   from { opacity:0; transform: scale(.95) translateY(4px); }
   to   { opacity:1; transform: scale(1) translateY(0); }
 }
+@media (prefers-reduced-motion: reduce) {
+  .popup { animation: none; }
+}
 
-.header { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
+.header { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+.element-icon {
+  display:grid; place-items:center; flex:0 0 26px; height:26px;
+  border-radius:7px; background:var(--bg2); color:var(--muted);
+}
+.element-icon.framework { background:var(--framework-bg); }
+.element-icon svg { max-width:18px; max-height:16px; }
 .el-tag {
-  font-size:11px; font-family:ui-monospace,monospace; color:var(--muted);
-  background:var(--bg2); border-radius:4px; padding:2px 8px;
-  max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  flex:1; min-width:0; color:var(--text); font:12px ui-monospace,monospace;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
+.el-tag.component-name { font-weight:600; }
 .close-btn {
+  flex:0 0 24px; height:24px;
   background:none; border:none; color:var(--muted); cursor:pointer;
-  font-size:18px; line-height:1; padding:2px 4px; border-radius: 4px;
+  font-size:19px; line-height:1; padding:0; border-radius:7px;
 }
-.close-btn:hover { color: #ef4444; background: var(--bg2); }
+.close-btn:hover { color:var(--text); background:var(--bg2); }
 
-.label {
-  font-size:10px; font-weight:700; text-transform:uppercase;
-  letter-spacing:.05em; color:var(--muted); margin-bottom:4px;
-}
-.row { display:flex; gap:6px; margin-bottom:10px; }
-.chips { display:flex; gap:4px; flex-wrap:wrap; }
-
-.chip {
-  font-size:11px; padding:3px 10px; border-radius:12px;
-  border:1px solid var(--border); background:transparent;
-  color:var(--muted); cursor:pointer; transition:all .12s;
-}
-.chip:hover { border-color:var(--accent); color:var(--accent); }
-.chip.sel { background:var(--accent); border-color:var(--accent); color:#fff; }
-.chip.blocking.sel  { background:#ef4444; border-color:#ef4444; }
-.chip.important.sel { background:#f97316; border-color:#f97316; }
-.chip.suggestion.sel{ background:#22c55e; border-color:#22c55e; }
-
-.screenshot-row { margin-bottom: 10px; }
+.screenshot-row { margin-bottom: 8px; }
 .btn-capture {
-  display: flex; align-items: center; gap: 6px;
-  width: 100%; padding: 8px 10px;
-  border: 1px dashed var(--border); border-radius: 6px;
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; padding: 6px 8px;
+  border: 1px solid var(--border); border-radius: 8px;
   background: var(--bg2); color: var(--muted);
   font-size: 12px; font-family: inherit; cursor: pointer;
   transition: border-color .15s, color .15s;
@@ -345,26 +344,27 @@
 .screenshot-remove:hover { background: #ef4444; }
 
 textarea {
-  width:100%; min-height:80px; resize:vertical;
+  display:block;
+  width:100%; min-height:60px; resize:vertical;
   border:1px solid var(--border); border-radius:8px;
   background:var(--bg2); color:var(--text);
-  font-family:inherit; font-size:13px; padding:10px 12px;
-  outline:none; transition:border-color .15s; margin-bottom:10px;
+  font-family:inherit; font-size:13px; line-height:1.45; padding:7px 9px;
+  outline:none; margin-bottom:8px;
 }
-textarea:focus { border-color:var(--accent); }
+textarea:focus { border-color:color-mix(in srgb, var(--accent) 70%, var(--border)); }
 textarea::placeholder { color:var(--muted); }
 
-.actions { display:flex; justify-content:flex-end; gap:8px; }
+.actions { display:flex; gap:6px; }
 
 .btn-secondary {
-  padding:7px 16px; border-radius:6px; border:1px solid var(--border);
+  padding:6px 16px; border-radius:6px; border:1px solid var(--border);
   background:transparent; color:var(--muted); font-size:12px;
   font-family:inherit; cursor:pointer;
 }
 .btn-secondary:hover { border-color:var(--muted); color:var(--text); }
 
 .btn-primary {
-  padding:7px 16px; border-radius:6px; border:none;
+  margin-left:auto; padding:6px 16px; border-radius:6px; border:none;
   background:var(--accent); color:#fff;
   font-size:12px; font-weight:600; font-family:inherit; cursor:pointer;
 }
@@ -397,6 +397,15 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     clear: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>`,
     minimize: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 13 12 18 17 13"/><line x1="12" y1="6" x2="12" y2="18"/></svg>`,
     logo: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>`,
+    code: `<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-14-4 16"/></svg>`,
+    // Framework marks from vuejs/art and the Nuxt Design Kit.
+    vue: `<svg aria-hidden="true" width="19" height="19" viewBox="0 0 196.32 170.02">
+      <path fill="#42b883" d="M120.83 0L98.16 39.26 75.49 0H0l98.16 170.02L196.32 0h-75.49z"/>
+      <path fill="#35495e" d="M120.83 0L98.16 39.26 75.49 0H39.26l58.9 102.01L157.06 0h-36.23z"/>
+    </svg>`,
+    nuxt: `<svg aria-hidden="true" width="23" height="19" viewBox="44 115 424 283">
+      <path fill="#00DC82" d="M281.44 397.667H438.32C443.326 397.667 448.118 395.908 452.453 393.427C456.789 390.946 461.258 387.831 463.76 383.533C466.262 379.236 468.002 374.36 468 369.399C467.998 364.437 466.266 359.563 463.76 355.268L357.76 172.947C355.258 168.65 352.201 165.534 347.867 163.053C343.532 160.573 337.325 158.813 332.32 158.813C327.315 158.813 322.521 160.573 318.187 163.053C313.852 165.534 310.795 168.65 308.293 172.947L281.44 219.587L227.733 129.13C225.229 124.834 222.176 120.307 217.84 117.827C213.504 115.346 208.713 115 203.707 115C198.701 115 193.909 115.346 189.573 117.827C185.238 120.307 180.771 124.834 178.267 129.13L46.8267 355.268C44.3208 359.563 44.0022 364.437 44 369.399C43.9978 374.36 44.3246 379.235 46.8267 383.533C49.3288 387.83 53.7979 390.946 58.1333 393.427C62.4688 395.908 67.2603 397.667 72.2667 397.667H171.2C210.401 397.667 238.934 380.082 258.827 346.787L306.88 263.4L332.32 219.587L410.053 352.44H306.88L281.44 397.667ZM169.787 352.44H100.533L203.707 174.36L256 263.4L221.361 323.784C208.151 345.387 193.089 352.44 169.787 352.44Z"/>
+    </svg>`,
     camera: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>`,
     console: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
     grip: `<svg width="16" height="6" viewBox="0 0 16 6" fill="currentColor"><circle cx="4" cy="1.5" r="1.2"/><circle cx="8" cy="1.5" r="1.2"/><circle cx="12" cy="1.5" r="1.2"/><circle cx="4" cy="4.5" r="1.2"/><circle cx="8" cy="4.5" r="1.2"/><circle cx="12" cy="4.5" r="1.2"/></svg>`,
@@ -759,54 +768,43 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     const clsAttr = el.classList.length ? `.${Array.from(el.classList).slice(0, 2).join(".")}` : "";
     const label = `<${tag}${idAttr}${clsAttr}>`;
 
-    const intent = existing?.intent || lastIntent;
-    const severity = existing?.severity || lastSeverity;
     const comment = existing?.comment || "";
 
     const popup = document.createElement("div");
     popup.className = "popup";
     popup.innerHTML = `
       <div class="header">
-        <span class="el-tag">${esc(label)}</span>
-        <button class="close-btn" id="close">×</button>
+        <span class="element-icon" title="HTML element">${ICONS.code}</span>
+        <span class="el-tag" title="${esc(label)}">${esc(label)}</span>
+        <button class="close-btn" id="close" aria-label="Close annotation">×</button>
       </div>
-      <div class="row">
-        <div style="flex:1">
-          <div class="label">Intent</div>
-          <div class="chips" id="intents">
-            <button class="chip ${intent === "fix" ? "sel" : ""}" data-v="fix">Fix</button>
-            <button class="chip ${intent === "change" ? "sel" : ""}" data-v="change">Change</button>
-            <button class="chip ${intent === "question" ? "sel" : ""}" data-v="question">Question</button>
-            <button class="chip ${intent === "approve" ? "sel" : ""}" data-v="approve">Approve</button>
-            <button class="chip ${intent === "copy" ? "sel" : ""}" data-v="copy">Copy</button>
-          </div>
-        </div>
-        <div style="flex:1">
-          <div class="label">Severity</div>
-          <div class="chips" id="severities">
-            <button class="chip blocking ${severity === "blocking" ? "sel" : ""}" data-v="blocking">Blocking</button>
-            <button class="chip important ${severity === "important" ? "sel" : ""}" data-v="important">Important</button>
-            <button class="chip suggestion ${severity === "suggestion" ? "sel" : ""}" data-v="suggestion">Suggestion</button>
-          </div>
-        </div>
-      </div>
-      <div id="copy-options" style="display:${intent === "copy" ? "block" : "none"};margin-bottom:10px;">
-        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;">
-          <input type="checkbox" id="include-html" ${existing ? (existing.includeHtml ? "checked" : "") : "checked"} style="accent-color:var(--accent);">
-          Include full HTML DOM of element
-        </label>
-      </div>
+      <textarea id="comment" aria-label="Comment" placeholder="Add a comment…" title="Enter to add · ${IS_MAC ? "⌘" : "Ctrl"}+Enter for a new line">${esc(comment)}</textarea>
       <div class="screenshot-row" id="ss-slot"></div>
-      <textarea id="comment" placeholder="Describe the issue or desired change..." title="Enter to add · ${IS_MAC ? "⌘" : "Ctrl"}+Enter for a new line">${esc(comment)}</textarea>
       <div class="actions">
-        ${existing ? `<button class="btn-secondary" id="remove" style="margin-right:auto;color:#ef4444;border-color:#ef4444;">Remove</button>` : ""}
         <button class="btn-secondary" id="cancel">Cancel</button>
+        ${existing ? `<button class="btn-secondary" id="remove" style="color:#ef4444;border-color:#ef4444;">Remove</button>` : ""}
         <button class="btn-primary" id="submit">${existing ? "Update" : "Add"}</button>
       </div>
     `;
     shadow.appendChild(popup);
 
     const q = (s) => shadow.querySelector(s);
+    const componentContext = getComponentContext(el);
+    componentContext.then((context) => {
+      if (!context || popupHost?.shadowRoot !== shadow) return;
+      const icon = q(".element-icon");
+      icon.innerHTML = context.isNuxt ? ICONS.nuxt : ICONS.vue;
+      icon.title = context.isNuxt ? "Nuxt" : context.framework;
+      icon.classList.add("framework");
+      const component = getNamedComponent(context);
+      if (component) {
+        const heading = q(".el-tag");
+        heading.textContent = `<${component.name}/>`;
+        heading.title = `${heading.textContent} · ${label}`;
+        heading.classList.add("component-name");
+      }
+    });
+    const submit = () => submitAnnotation(el, existing, shadow, componentContext);
 
     // Screenshot slot rendering
     function renderScreenshotSlot() {
@@ -847,28 +845,13 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     // Wire events
     q("#close").addEventListener("click", closePopup);
     q("#cancel").addEventListener("click", closePopup);
-    q("#submit").addEventListener("click", () => submitAnnotation(el, existing));
+    q("#submit").addEventListener("click", submit);
 
     if (q("#remove")) q("#remove").addEventListener("click", async () => {
       await annotationsReady;
       annotations = annotations.filter((a) => a !== existing);
       saveAnnotations();
       closePopup(); syncMarkers(); updateBadge(); updateFabBadge();
-    });
-
-    q("#intents").addEventListener("click", (e) => {
-      const chip = e.target.closest(".chip");
-      if (!chip) return;
-      q("#intents").querySelectorAll(".chip").forEach((c) => c.classList.remove("sel"));
-      chip.classList.add("sel");
-      q("#copy-options").style.display = chip.dataset.v === "copy" ? "block" : "none";
-    });
-
-    q("#severities").addEventListener("click", (e) => {
-      const chip = e.target.closest(".chip");
-      if (!chip) return;
-      q("#severities").querySelectorAll(".chip").forEach((c) => c.classList.remove("sel"));
-      chip.classList.add("sel");
     });
 
     popup.addEventListener("keydown", (e) => {
@@ -880,7 +863,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
           input.dispatchEvent(new Event("input", { bubbles: true }));
         } else if (!e.shiftKey && !e.altKey) {
           e.preventDefault();
-          submitAnnotation(el, existing);
+          submit();
         }
       }
       if (e.key === "Escape") { closePopup(); e.stopPropagation(); }
@@ -891,7 +874,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     const rect = el.getBoundingClientRect();
     let px = rect.right + 12;
     let py = rect.top;
-    if (px + 380 > window.innerWidth) px = Math.max(8, rect.left - 380);
+    if (px + 340 > window.innerWidth) px = Math.max(8, rect.left - 340);
     if (py + 420 > window.innerHeight) py = Math.max(8, window.innerHeight - 420);
     Object.assign(popupHost.style, { position: "fixed", zIndex: Z_POPUP, left: `${px}px`, top: `${py}px` });
 
@@ -918,33 +901,20 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     currentScreenshotPath = null;
   }
 
-  async function submitAnnotation(el, existing) {
-    await annotationsReady;
-    if (!popupHost) return;
-    const shadow = popupHost.shadowRoot;
+  async function submitAnnotation(el, existing, shadow, contextPromise) {
     const comment = shadow.querySelector("#comment").value.trim();
-    const intent = shadow.querySelector("#intents .chip.sel")?.dataset.v || "fix";
-    const severity = shadow.querySelector("#severities .chip.sel")?.dataset.v || "important";
-    const includeHtml = intent === "copy" && !!shadow.querySelector("#include-html")?.checked;
-    lastIntent = intent;
-    lastSeverity = severity;
-
-
-    const componentContext = await getComponentContext(el);
+    await annotationsReady;
+    const componentContext = (await contextPromise) ?? existing?.componentContext ?? null;
     // The popup may have been dismissed while metadata was being read.
-    if (!popupHost || popupHost.shadowRoot !== shadow) return;
+    if (popupHost?.shadowRoot !== shadow) return;
     const rect = el.getBoundingClientRect();
 
     if (existing) {
       existing.componentContext = componentContext;
       existing.accessibility = getAccessibilityContext(el);
       existing.comment = comment;
-      existing.intent = intent;
-      existing.severity = severity;
       existing.screenshot = currentScreenshot;
       existing.screenshotPath = currentScreenshotPath;
-      existing.includeHtml = includeHtml;
-      existing.html = includeHtml ? el.outerHTML : null;
     } else {
       annotations.push({
         id: nextId++,
@@ -963,11 +933,9 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
           height: Math.round(rect.height),
         },
         url: window.location.href,
-        comment, intent, severity,
+        comment,
         screenshot: currentScreenshot,
         screenshotPath: currentScreenshotPath,
-        includeHtml: includeHtml,
-        html: includeHtml ? el.outerHTML : null,
         shopifySection: detectShopifySection(el),
         keyStyles: getKeyStyles(el),
       });
@@ -1180,19 +1148,15 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     md += `---\n\n`;
 
     annotations.forEach((a, i) => {
-      const label = a.idAttr ? `#${a.idAttr}` : `${a.tag}${a.classes[0] ? "." + a.classes[0] : ""}`;
-      md += `## ${i + 1}. \`${label}\` [${a.intent} · ${a.severity}]\n\n`;
+      const component = getNamedComponent(a.componentContext);
+      const elementLabel = a.idAttr ? `#${a.idAttr}` : `${a.tag}${a.classes[0] ? "." + a.classes[0] : ""}`;
+      md += `## ${i + 1}. \`${component?.name || elementLabel}\`\n\n`;
       if (a.comment) md += `- **Comment:** ${a.comment}\n`;
-      if (a.componentContext) {
-        const c = a.componentContext;
-        const componentIndex = Math.max(0, c.components.findIndex((item) => item.file));
-        const component = c.components[componentIndex];
-        if (component) {
-          md += `- **Component:** ${component.name}${component.file ? ` (${component.file})` : ""}\n`;
-          // One application parent adds context without dumping framework wrappers.
-          const parent = c.components.slice(componentIndex + 1).find((item) => item.file);
-          if (parent) md += `- **Parent component:** ${parent.name} (${parent.file})\n`;
-        }
+      if (component) {
+        if (component.file) md += `- **Component file:** \`${component.file}\`\n`;
+        const components = a.componentContext.components;
+        const parent = components.slice(components.indexOf(component) + 1).find((item) => item.file);
+        if (parent) md += `- **Parent component:** ${parent.name} (${parent.file})\n`;
       }
       if (a.accessibility && Object.keys(a.accessibility).length) {
         md += `- **Element attributes:** ${JSON.stringify(a.accessibility)}\n`;
@@ -1208,7 +1172,6 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
       }
       if (a.screenshotPath) md += `- **Screenshot:** ![screenshot-${i + 1}](${a.screenshotPath})\n`;
       else if (a.screenshot) md += `- **Screenshot:** [image attached]\n`;
-      if (a.html) md += `- **HTML:**\n\`\`\`html\n${a.html}\n\`\`\`\n`;
       md += `\n---\n\n`;
     });
 
