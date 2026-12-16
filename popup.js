@@ -75,3 +75,10 @@ autoScreenshotCb.addEventListener("change", () => {
 });
 
 init();
+
+const language = document.getElementById("language");
+chrome.storage.local.get("dictationLanguage").then(settings => {
+  language.value = settings.dictationLanguage || "fr";
+});
+language.onchange = () => chrome.storage.local.set({ dictationLanguage: language.value });
+document.getElementById("setup").onclick = () => chrome.runtime.openOptionsPage();

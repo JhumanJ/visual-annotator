@@ -32,7 +32,7 @@ Annotate elements, capture screenshots, copy browser console logs, and paste eve
 | **[Gemini](https://gemini.google.com)** | Paste into conversation |
 | Any other agent | If it reads markdown, it works |
 
-No backend. No framework dependency. Works on every website.
+Typed annotations run entirely in Chrome. Optional live dictation uses a local helper and the OpenAI API.
 
 ## Additions in this fork
 
@@ -45,6 +45,21 @@ No backend. No framework dependency. Works on every website.
 
 Vue metadata depends on what the application exposes, especially in production builds.
 Avoid editing annotations in multiple tabs on the same origin simultaneously: each tab saves its own snapshot.
+
+## OpenAI dictation
+
+Click **Transcribe** in a note to insert speech at the cursor. **Stop** leaves the transcript editable. **Enter** waits for the final transcript and saves once. **Escape** discards the note. Existing text outside the selection is preserved. The extension cancels capture if you switch tabs or close the popup and stops after two minutes.
+
+In the extension menu, choose French (default), English or automatic language detection. **Auto-start dictation** is on by default. Change it in the extension menu or the dictation settings. Clicking an area in annotation mode starts dictation, appending to any existing comment. Enter saves the new or updated note after the final transcript arrives. Clicking a numbered marker opens the note without activating the microphone.
+
+### Set up dictation
+
+1. Load the unpacked extension from its permanent folder. On macOS or Linux with Google Chrome, Node 22+ and npm, run `node native/install.mjs` from that folder. If you keep a separate unpacked copy, pass its absolute path as the first argument. Chrome launches this local process on demand. No web server is required.
+2. Reload the extension and the target page. Click **OpenAI API key & microphone** in the extension menu. Paste a dedicated OpenAI key in the masked field, then click **Save key**. **Replace key** updates the key for the next dictation. The saved status confirms local storage only. OpenAI checks the key when you dictate.
+3. Click **Allow microphone**. The permission check stops the mic immediately.
+4. Dictate a short note. If a connection fails, check your key, billing and access to [OpenAI Realtime transcription](https://developers.openai.com/api/docs/guides/realtime-transcription). You can still type or edit the partial text.
+
+Run the installer again after moving the extension, changing Node paths or updating the helper. It preserves the key and registers only the unpacked extension ID derived from that folder. The installer targets standard Chrome user data paths. Windows currently supports typed notes only.
 
 ## Demo
 
@@ -96,6 +111,7 @@ Click the extension icon to open the popup with these options:
 | Always On | Automatically show the toolbar on every page |
 | Auto Copy | Automatically copy markdown to clipboard after each annotation |
 | Auto Screenshot | Automatically capture a screenshot with each annotation |
+| Auto-start dictation | Start the microphone on an area click and press Enter to save (on by default) |
 
 ## Toolbar Buttons
 
@@ -191,7 +207,10 @@ Screenshots are saved as PNG files to your Downloads folder under `visual-annota
 
 ## Privacy
 
-- All data stays in your browser — no network requests, no tracking, no analytics
+- The helper stores the API key as plain text in a user-only file outside Chrome. The file is `~/Library/Application Support/Visual Annotator/.env.local` on macOS and `~/.config/Visual Annotator/.env.local` on Linux. Only the saved status is sent back to the settings page.
+- Dictation streams microphone audio to OpenAI using `gpt-live-transcribe`. API billing and OpenAI data policies apply. Canceling stops the stream and cannot recall audio already sent.
+- The extension and local helper do not save audio files. The helper sends audio, language preferences and fixed vocabulary hints. Page contents, screenshots, existing comments and console logs are excluded.
+- Typed and transcribed comments use the same local annotation history and Markdown exports.
 - Screenshots are captured locally via Chrome's `captureVisibleTab` API and saved to your Downloads folder
 - Console logs are captured in-page — nothing is sent to any server
 
@@ -203,6 +222,8 @@ Screenshots are saved as PNG files to your Downloads folder under `visual-annota
 ```
 
 No build step required. The extension is plain JavaScript.
+
+Run `node --test tests/session.test.mjs` for the transcription protocol. With Playwright and its Chrome for Testing installed on macOS, run `node tests/extension.mjs` and `TEST_CLOSED_SHADOW=1 node tests/extension.mjs`. These use an isolated profile, a synthetic microphone and simulated OpenAI responses. They require no API key.
 
 ## License
 

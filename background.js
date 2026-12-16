@@ -94,3 +94,91 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 });
 
+
+// A port belongs to one popup in one tab. Disconnecting it cancels both
+// capture and the native process, including during navigation or startup.
+let activeNote;
+let creatingAudio;
+async function ensureAudio() {
+  if (await chrome.offscreen.hasDocument()) return;
+  creatingAudio ??= chrome.offscreen.createDocument({
+    url: "audio.html", reasons: ["USER_MEDIA"],
+    justification: "Capture microphone audio while dictating an annotation.",
+  }).finally(() => { creatingAudio = null; });
+  await creatingAudio;
+}
+
+chrome.runtime.onConnect.addListener(note => {
+  if (note.name !== "dictation" || !note.sender.tab || note.sender.frameId !== 0) return;
+  if (activeNote) {
+    note.postMessage({ type: "error", message: "Finish the other dictation first." });
+    note.disconnect();
+    return;
+  }
+  activeNote = note;
+  let native, mic, timer, listening = false;
+  function end(result) {
+    if (activeNote !== note) return;
+    activeNote = null;
+    clearTimeout(timer);
+    mic?.disconnect();
+    native?.disconnect();
+    if (result) {
+      note.postMessage(result);
+      note.disconnect();
+    }
+  }
+  const fail = (message, setup = false) => end({ type: "error", message, setup });
+  function stop() {
+    if (!listening || activeNote !== note) return;
+    listening = false;
+    clearTimeout(timer);
+    timer = setTimeout(() => fail("Transcription timed out."), 30000);
+    note.postMessage({ type: "finishing" });
+    mic.postMessage("stop");
+  }
+  note.onDisconnect.addListener(() => end());
+  note.onMessage.addListener(msg => { if (msg.type === "stop") stop(); });
+  timer = setTimeout(() => fail("Dictation took too long to start."), 15000);
+
+  async function startCapture() {
+    await ensureAudio();
+    if (activeNote !== note) return;
+    mic = chrome.runtime.connect({ name: "capture" });
+    mic.onDisconnect.addListener(() => {
+      void chrome.runtime.lastError;
+      fail("Microphone connection closed.");
+    });
+    mic.onMessage.addListener(msg => {
+      if (activeNote !== note) return;
+      if (msg.type === "listening") {
+        listening = true;
+        clearTimeout(timer);
+        timer = setTimeout(stop, 120000);
+        note.postMessage(msg);
+      } else if (msg.type === "error") end(msg);
+      else if (msg.type === "audio" || msg.type === "stop") native.postMessage(msg);
+    });
+  }
+  async function start() {
+    const { dictationLanguage } = await chrome.storage.local.get("dictationLanguage");
+    if (activeNote !== note) return;
+    native = chrome.runtime.connectNative("com.visual_annotator.dictation");
+    native.onDisconnect.addListener(() => {
+      void chrome.runtime.lastError;
+      fail("Check the local dictation helper.", true);
+    });
+    native.onMessage.addListener(msg => {
+      if (activeNote !== note) return;
+      if (msg.type === "capture") startCapture().catch(() => fail("Cannot start microphone."));
+      if (msg.type === "delta") note.postMessage(msg);
+      if (msg.type === "final" || msg.type === "error") end(msg);
+    });
+    native.postMessage({ type: "start", language: dictationLanguage });
+  }
+  start().catch(() => fail("Could not start dictation."));
+});
+
+chrome.runtime.onMessage.addListener(msg => {
+  if (msg.type === "DICTATION_SETUP") chrome.runtime.openOptionsPage();
+});

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dictation · Visual Annotator</title>
+  <style>
+    :root { color-scheme:light dark; font:14px/1.5 system-ui; --line:light-dark(#dddde6,#3a3a43); --muted:light-dark(#595968,#b5b5c3); --accent:light-dark(#4f46e5,#b9b6ff); }
+    body { max-width:35rem; margin:clamp(20px,8vh,80px) auto; padding:24px; background:light-dark(#f8f8fb,#18181c); color:light-dark(#202034,#fafafa); }
+    header, .row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+    header { color:var(--muted); font-weight:600; }
+    svg { color:var(--accent); }
+    h1 { font-size:26px; letter-spacing:-.6px; margin:12px 0 4px; }
+    h2, label { font-size:16px; font-weight:600; margin:0; }
+    p { margin:4px 0 14px; color:var(--muted); }
+    section { padding:20px; background:light-dark(white,#222227); border:1px solid var(--line); border-radius:14px; margin-top:16px; }
+    input, button { font:inherit; border-radius:8px; padding:9px 13px; }
+    #auto-dictation { width:18px; height:18px; margin:0; accent-color:#4f46e5; }
+    #key { flex:1; min-width:9rem; border:1px solid var(--line); background:transparent; }
+    button { font-weight:600; color:white; background:#4f46e5; border:none; cursor:pointer; }
+    button:hover { background:#4338ca; }
+    button:disabled { opacity:.6; cursor:default; }
+    a { color:var(--accent); }
+    .row a { margin-left:auto; font-size:13px; }
+    [role=status]:empty { display:none; }
+    [role=status] { margin:12px 0 0; font-size:13px; color:light-dark(#07654d,#74e3be); }
+    [role=status].error { color:light-dark(#b42318,#ffaaa5); }
+    details { margin-top:20px; color:var(--muted); font-size:13px; }
+    summary { cursor:pointer; }
+  </style>
+</head>
+<body>
+  <header>
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 20h9M16 4a3 3 0 0 1 4 4L8 20l-5 1 1-5z"/></svg>
+    Visual Annotator
+  </header>
+  <h1>Dictation</h1>
+  <p>While you dictate, microphone audio streams to OpenAI. API charges apply. Only the text is saved with the note.</p>
+  <section>
+    <div class="row">
+      <label for="key">OpenAI API key</label>
+      <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">Get an API key ↗</a>
+    </div>
+    <p id="key-help">Saved on this computer by the local helper, outside Chrome sync.</p>
+    <form class="row" id="key-form" autocomplete="off">
+      <input id="key" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Paste your key (sk-…)" aria-describedby="key-help" required disabled>
+      <button id="save" disabled>Save key</button>
+    </form>
+    <p id="key-status" role="status"></p>
+  </section>
+  <section>
+    <label class="row"><input type="checkbox" id="auto-dictation" checked disabled>Auto-start dictation</label>
+    <p>Click an area in annotation mode to start the microphone. Press Enter to finish dictation and save. Click a numbered marker to review a note silently.</p>
+    <h2>Microphone</h2>
+    <p>This permission check stops the microphone immediately and sends no audio.</p>
+    <button id="allow">Allow microphone</button>
+    <p id="status" role="status"></p>
+  </section>
+  <details id="help"><summary>Local helper setup</summary>
+    <p>On macOS or Linux, run <code>node native/install.mjs</code> in the extension folder with Node 22+ and npm. Reload this page after installation.</p>
+  </details>
+  <script src="auto-dictation.js"></script>
+  <script src="dictation.js"></script>
+</body>
+</html>

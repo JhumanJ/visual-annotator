@@ -5,7 +5,7 @@
  * Click elements, add comments, copy as structured markdown.
  * Paste into any AI coding agent.
  *
- * No backend required — everything runs client-side.
+ * Optional voice input uses the OpenAI API through a local helper.
  */
 
 (() => {
@@ -39,6 +39,8 @@
   let isAnnotating = false;
   let autoCopyEnabled = false;
   let autoScreenshotEnabled = false;
+  let autoDictationEnabled = false;
+  let dictation = null;
   let annotations = [];
   let nextId = 1;
   const historyKey = "annotationHistory:" + location.origin;
@@ -315,18 +317,25 @@
 }
 .close-btn:hover { color:var(--text); background:var(--bg2); }
 
-.screenshot-row { margin-bottom: 8px; }
-.btn-capture {
-  display: flex; align-items: center; gap: 8px;
-  width: 100%; padding: 6px 8px;
-  border: 1px solid var(--border); border-radius: 8px;
-  background: var(--bg2); color: var(--muted);
-  font-size: 12px; font-family: inherit; cursor: pointer;
-  transition: border-color .15s, color .15s;
+.note-tools { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; margin-bottom:8px; }
+.note-tools button {
+  display:flex; justify-content:center; align-items:center; gap:6px;
+  min-height:30px; padding:5px 6px; border:1px solid var(--border); border-radius:8px;
+  background:var(--bg2); color:var(--text); font-family:inherit;
+  font-size:12px; font-weight:500; cursor:pointer;
 }
-.btn-capture:hover { border-color: var(--accent); color: var(--accent); }
-
+.note-tools button:enabled:hover { border-color:var(--accent); }
+.note-tools button:disabled { opacity:.65; cursor:wait; }
+.note-tools svg { color:var(--muted); flex:none; }
+#dictate svg { color:var(--accent); }
+#dictate[aria-pressed=true] { color:#fff; background:#be123c; border-color:transparent; }
+#dictate[aria-pressed=true] svg { color:inherit; }
+#elapsed { font-variant-numeric:tabular-nums; }
+#elapsed:empty, .voice-message:has(#voice-status:empty) { display:none; }
+.voice-message { display:flex; align-items:center; gap:6px; margin-bottom:8px; color:var(--muted); font-size:12px; }
+#voice-setup { flex:none; border:none; font:inherit; cursor:pointer; padding:4px; color:var(--accent); background:none; }
 .screenshot-preview {
+  margin-bottom:8px;
   position: relative; border-radius: 6px; overflow: hidden;
   border: 1px solid var(--border);
 }
@@ -686,7 +695,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
   }
 
   function onClick(e) {
-    if (isOurs(e.target) || popupHost) return;
+    if (!e.isTrusted || isOurs(e.target) || popupHost) return;
     e.preventDefault(); e.stopPropagation();
 
     const el = hoverStack[stackIdx];
@@ -694,7 +703,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
 
     hideHighlight(); hideTooltip();
     const existing = annotations.find((a) => a.element === el);
-    showPopup(el, existing || null);
+    showPopup(el, existing || null, autoDictationEnabled);
   }
 
   function onAnnotateKeyDown(e) {
@@ -742,7 +751,132 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
   let currentScreenshot = null;   // base64 for popup preview
   let currentScreenshotPath = null; // saved file path
 
-  function showPopup(el, existing) {
+  function bindDictation(shadow, save) {
+    const input = shadow.querySelector("#comment");
+    const button = shadow.querySelector("#dictate");
+    const status = shadow.querySelector("#voice-status");
+    const setup = shadow.querySelector("#voice-setup");
+    const elapsed = shadow.querySelector("#elapsed");
+    const submit = shadow.querySelector("#submit");
+    const label = button.querySelector("span");
+    const events = new AbortController();
+    let port, timer, observer, saving = false, saveAfter = false;
+    let before, after, partial;
+
+    function reset(message = "", needsSetup = false) {
+      port?.disconnect();
+      port = null;
+      observer?.disconnect();
+      clearInterval(timer);
+      input.readOnly = false;
+      button.disabled = submit.disabled = false;
+      button.setAttribute("aria-pressed", "false");
+      label.textContent = "Transcribe";
+      elapsed.textContent = "";
+      status.textContent = message;
+      setup.hidden = !needsSetup;
+      saveAfter = false;
+    }
+    function render(text) {
+      const prefix = before && !/\s$/.test(before) ? " " : "";
+      const suffix = after && !/^\s/.test(after) ? " " : "";
+      input.value = before + prefix + text + suffix + after;
+      const caret = before.length + prefix.length + text.length;
+      input.setSelectionRange(caret, caret);
+      input.scrollTop = input.scrollHeight;
+    }
+    function finish() {
+      if (!port || button.disabled) return;
+      button.disabled = true;
+      clearInterval(timer);
+      elapsed.textContent = "";
+      label.textContent = "Finishing…";
+      port.postMessage({ type: "stop" });
+    }
+    function submitNote() {
+      if (saving || saveAfter) return;
+      if (port) {
+        saveAfter = submit.disabled = true;
+        finish();
+      } else {
+        saving = submit.disabled = true;
+        button.disabled = true;
+        save();
+      }
+    }
+    function start() {
+      if (port || saving || document.hidden || !shadow.host.isConnected) return;
+      if (!isContextValid()) return reset("Reload the page to dictate.");
+      const initial = input.value;
+      before = initial.slice(0, input.selectionStart);
+      after = initial.slice(input.selectionEnd);
+      partial = "";
+      setup.hidden = true;
+      button.disabled = submit.disabled = input.readOnly = true;
+      status.textContent = "";
+      label.textContent = "Starting…";
+      input.focus({ preventScroll: true });
+      const session = chrome.runtime.connect({ name: "dictation" });
+      port = session;
+      observer = new MutationObserver(() => {
+        if (!shadow.host.isConnected) closePopup();
+      });
+      observer.observe(document, { childList: true, subtree: true });
+      session.onDisconnect.addListener(() => {
+        void chrome.runtime.lastError;
+        if (port === session) reset("Dictation interrupted.");
+      });
+      session.onMessage.addListener(msg => {
+        if (session !== port) return;
+        if (msg.type === "listening") {
+          button.disabled = false;
+          submit.disabled = saveAfter;
+          button.setAttribute("aria-pressed", "true");
+          label.textContent = "Stop";
+          if (saveAfter) return finish();
+          const startTime = Date.now();
+          const tick = () => {
+            const seconds = Math.floor((Date.now() - startTime) / 1000);
+            elapsed.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+          };
+          tick();
+          timer = setInterval(tick, 1000);
+        } else if (msg.type === "finishing") {
+          clearInterval(timer);
+          button.disabled = true;
+          elapsed.textContent = "";
+          label.textContent = "Finishing…";
+        } else if (msg.type === "delta") {
+          partial += msg.text;
+          render(partial.trim());
+        } else if (msg.type === "final") {
+          const shouldSave = saveAfter;
+          render(msg.text);
+          reset();
+          if (shouldSave) submitNote();
+          else input.focus({ preventScroll: true });
+        } else if (msg.type === "error") {
+          reset(msg.message, msg.setup);
+          input.focus({ preventScroll: true });
+        }
+      });
+    }
+    button.onclick = event => {
+      if (!event.isTrusted) return;
+      if (port) { finish(); input.focus({ preventScroll: true }); }
+      else start();
+    };
+    setup.onclick = event => {
+      if (event.isTrusted) chrome.runtime.sendMessage({ type: "DICTATION_SETUP" });
+    };
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden && port) reset("Dictation stopped. Review your note.");
+    }, { signal: events.signal });
+    window.addEventListener("pagehide", () => reset(), { signal: events.signal });
+    return { start, submitNote, destroy() { events.abort(); reset(); } };
+  }
+
+  function showPopup(el, existing, autoStart = false) {
     closePopup();
     currentScreenshot = existing?.screenshot || null;
     currentScreenshotPath = existing?.screenshotPath || null;
@@ -757,7 +891,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "focusin", "focusout"]) {
       popupHost.addEventListener(type, (event) => event.stopPropagation());
     }
-    const shadow = popupHost.attachShadow({ mode: "open" });
+    const shadow = popupHost.attachShadow({ mode: "closed" });
 
     const style = document.createElement("style");
     style.textContent = POPUP_CSS;
@@ -779,7 +913,18 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
         <button class="close-btn" id="close" aria-label="Close annotation">×</button>
       </div>
       <textarea id="comment" aria-label="Comment" placeholder="Add a comment…" title="Enter to add · ${IS_MAC ? "⌘" : "Ctrl"}+Enter for a new line">${esc(comment)}</textarea>
-      <div class="screenshot-row" id="ss-slot"></div>
+      <div class="note-tools">
+        <button id="dictate" aria-pressed="false" title="Transcribe microphone audio with OpenAI">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M9 22h6"/></svg>
+          <span>Transcribe</span><span id="elapsed" aria-hidden="true"></span>
+        </button>
+        <button id="ss-capture">${ICONS.camera} Screenshot</button>
+      </div>
+      <div class="voice-message">
+        <span id="voice-status" role="status"></span>
+        <button id="voice-setup" hidden>Setup ↗</button>
+      </div>
+      <div id="ss-slot"></div>
       <div class="actions">
         <button class="btn-secondary" id="cancel">Cancel</button>
         ${existing ? `<button class="btn-secondary" id="remove" style="color:#ef4444;border-color:#ef4444;">Remove</button>` : ""}
@@ -791,7 +936,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     const q = (s) => shadow.querySelector(s);
     const componentContext = getComponentContext(el);
     componentContext.then((context) => {
-      if (!context || popupHost?.shadowRoot !== shadow) return;
+      if (!context || popupHost !== shadow.host) return;
       const icon = q(".element-icon");
       icon.innerHTML = context.isNuxt ? ICONS.nuxt : ICONS.vue;
       icon.title = context.isNuxt ? "Nuxt" : context.framework;
@@ -804,43 +949,51 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
         heading.classList.add("component-name");
       }
     });
-    const submit = () => submitAnnotation(el, existing, shadow, componentContext);
+    let pendingScreenshot;
+    const voice = bindDictation(shadow, async () => {
+      q("#ss-capture").disabled = true;
+      if (pendingScreenshot) await pendingScreenshot;
+      if (popupHost === shadow.host) await submitAnnotation(el, existing, shadow, componentContext);
+    });
+    dictation = voice;
+    const submit = voice.submitNote;
 
     // Screenshot slot rendering
     function renderScreenshotSlot() {
       const slot = q("#ss-slot");
+      q("#ss-capture").title = currentScreenshot ? "Retake screenshot" : "Screenshot";
       if (currentScreenshot) {
-        slot.innerHTML = `<div class="screenshot-preview"><img src="${currentScreenshot}"><button class="screenshot-remove" id="ss-remove">×</button></div>`;
-        q("#ss-remove").addEventListener("click", () => { currentScreenshot = null; currentScreenshotPath = null; renderScreenshotSlot(); });
-      } else {
-        slot.innerHTML = `<button class="btn-capture" id="ss-capture">${ICONS.camera} Capture screenshot</button>`;
-        q("#ss-capture").addEventListener("click", async () => {
-          popupHost.style.visibility = "hidden";
-          const dataUrl = await captureScreenshot(el);
-          popupHost.style.visibility = "";
-          if (dataUrl) {
-            currentScreenshot = dataUrl;
-            currentScreenshotPath = await saveScreenshotFile(dataUrl);
-            renderScreenshotSlot();
-          }
+        slot.innerHTML = `<div class="screenshot-preview"><img src="${currentScreenshot}"><button class="screenshot-remove" id="ss-remove" aria-label="Remove screenshot">×</button></div>`;
+        q("#ss-remove").addEventListener("click", () => {
+          currentScreenshot = currentScreenshotPath = null;
+          renderScreenshotSlot();
+          focusComment();
         });
+      } else {
+        slot.replaceChildren();
       }
     }
-    renderScreenshotSlot();
-
-    // Auto screenshot
-    if (autoScreenshotEnabled && !currentScreenshot) {
-      (async () => {
-        popupHost.style.visibility = "hidden";
-        const dataUrl = await captureScreenshot(el);
-        popupHost.style.visibility = "";
-        if (dataUrl) {
-          currentScreenshot = dataUrl;
-          currentScreenshotPath = await saveScreenshotFile(dataUrl);
-          renderScreenshotSlot();
-        }
-      })();
+    q("#ss-capture").addEventListener("click", () => takeScreenshot());
+    async function takeScreenshot(onVisible) {
+      q("#ss-capture").disabled = true;
+      shadow.host.style.visibility = "hidden";
+      const dataUrl = await captureScreenshot(el);
+      if (popupHost !== shadow.host) return;
+      shadow.host.style.visibility = "";
+      focusComment();
+      if (dataUrl) {
+        currentScreenshot = dataUrl;
+        currentScreenshotPath = null;
+        pendingScreenshot = saveScreenshotFile(dataUrl).then(path => {
+          if (popupHost === shadow.host && currentScreenshot === dataUrl) currentScreenshotPath = path;
+        });
+        renderScreenshotSlot();
+      }
+      onVisible?.();
+      await pendingScreenshot;
+      q("#ss-capture").disabled = false;
     }
+    renderScreenshotSlot();
 
     // Wire events
     q("#close").addEventListener("click", closePopup);
@@ -857,6 +1010,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     popup.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.isComposing && e.target === q("#comment")) {
         if (e.metaKey || e.ctrlKey) {
+          if (e.target.readOnly) return;
           e.preventDefault();
           const input = e.target;
           input.setRangeText("\n", input.selectionStart, input.selectionEnd, "end");
@@ -866,7 +1020,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
           submit();
         }
       }
-      if (e.key === "Escape") { closePopup(); e.stopPropagation(); }
+      if (e.key === "Escape" && popupHost === shadow.host) { closePopup(); e.stopPropagation(); }
       e.stopPropagation();
     });
 
@@ -892,9 +1046,20 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     };
     focusComment();
     requestAnimationFrame(focusComment);
+    // Never auto-start while the popup is hidden for a screenshot.
+    const startIfEnabled = () => {
+      if (!autoStart || !autoDictationEnabled || popupHost !== openedPopup) return;
+      const input = q("#comment");
+      input.setSelectionRange(input.value.length, input.value.length);
+      voice.start();
+    };
+    if (autoScreenshotEnabled && !currentScreenshot) takeScreenshot(startIfEnabled);
+    else startIfEnabled();
   }
 
   function closePopup() {
+    dictation?.destroy();
+    dictation = null;
     popupHost?.remove();
     popupHost = null;
     currentScreenshot = null;
@@ -906,7 +1071,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     await annotationsReady;
     const componentContext = (await contextPromise) ?? existing?.componentContext ?? null;
     // The popup may have been dismissed while metadata was being read.
-    if (popupHost?.shadowRoot !== shadow) return;
+    if (popupHost !== shadow.host) return;
     const rect = el.getBoundingClientRect();
 
     if (existing) {
@@ -1449,7 +1614,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
   // ─── Global Keyboard Shortcuts ──────────────────────────────────────
 
   document.addEventListener("keydown", (e) => {
-    if (!toolbarVisible || isAnnotating) return;
+    if (!toolbarVisible || isAnnotating || popupHost || !e.isTrusted) return;
     if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable) return;
     const k = e.key.toLowerCase();
     if (k === "a" && !e.metaKey && !e.ctrlKey) { toggleAnnotateMode(); e.preventDefault(); }
@@ -1458,14 +1623,16 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
 
   // ─── Settings ────────────────────────────────────────────────────────
 
-  chrome.storage.local.get(["alwaysOn", "autoCopy", "autoScreenshot"], (result) => {
+  chrome.storage.local.get(["alwaysOn", "autoCopy", "autoScreenshot", "autoDictation"], (result) => {
     if (result.alwaysOn) showToolbar();
     autoCopyEnabled = !!result.autoCopy;
     autoScreenshotEnabled = !!result.autoScreenshot;
+    autoDictationEnabled = result.autoDictation ?? true;
   });
 
   chrome.storage.onChanged.addListener((changes) => {
     if (changes.alwaysOn && changes.alwaysOn.newValue && !toolbarVisible) showToolbar();
+    if (changes.autoDictation) autoDictationEnabled = changes.autoDictation.newValue ?? true;
     if (changes.autoCopy) autoCopyEnabled = !!changes.autoCopy.newValue;
     if (changes.autoScreenshot) autoScreenshotEnabled = !!changes.autoScreenshot.newValue;
   });
