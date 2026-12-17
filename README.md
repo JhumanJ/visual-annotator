@@ -46,6 +46,14 @@ Typed annotations run entirely in Chrome. Optional live dictation uses a local h
 Vue metadata depends on what the application exposes, especially in production builds.
 Avoid editing annotations in multiple tabs on the same origin simultaneously: each tab saves its own snapshot.
 
+## Annotating an iframe
+
+Open the toolbar on the page containing the frame. In Storybook, stay in the regular story view with the sidebar and controls open. Select **Annotate**, hover over the component in the preview and click it. The comment editor opens on the main page. Press **Enter** to save. **Escape** exits selection even when the preview has focus.
+
+The whole tab shares one toolbar, note history and dictation session. The Markdown includes the main URL, the selector and URL of each frame in order, and the selector inside the last frame. Screenshots use the visible part of the selection in the tab. Notes return when the page, frame chain and element match again.
+
+Same-origin, cross-origin and nested frames work where Chrome allows the extension to run. Check site access for both the page and the embedded site if a frame does not respond. Coordinates support scrolling, borders and axis-aligned scaling. Rotation and skew are not supported.
+
 ## OpenAI dictation
 
 Click **Transcribe** in a note to insert speech at the cursor. **Stop** leaves the transcript editable. **Enter** waits for the final transcript and saves once. **Escape** discards the note. Existing text outside the selection is preserved. The extension cancels capture if you switch tabs or close the popup and stops after two minutes.
@@ -217,13 +225,15 @@ Screenshots are saved as PNG files to your Downloads folder under `visual-annota
 ## Development
 
 ```bash
-# Make changes to content.js, background.js, popup.js, or manifest.json
+# Make changes to content.js, frames.js, background.js, popup.js, or manifest.json
 # Then reload the extension in chrome://extensions
 ```
 
 No build step required. The extension is plain JavaScript.
 
 Run `node --test tests/session.test.mjs` for the transcription protocol. With Playwright and its Chrome for Testing installed on macOS, run `node tests/extension.mjs` and `TEST_CLOSED_SHADOW=1 node tests/extension.mjs`. These use an isolated profile, a synthetic microphone and simulated OpenAI responses. They require no API key.
+
+Run `node tests/iframes.mjs` to exercise selection, scrolling, editing, nested and cross-origin frames, Markdown and history in an isolated profile. The closed-shadow test also checks the position and size of the cropped image and simulated dictation inside a scaled frame.
 
 ## License
 

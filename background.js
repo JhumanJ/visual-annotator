@@ -19,12 +19,12 @@ async function toggleToolbar(tab) {
 
   // Ensure content script is injected
   try {
-    await chrome.tabs.sendMessage(tab.id, { type: "PING" });
+    await chrome.tabs.sendMessage(tab.id, { type: "PING" }, { frameId: 0 });
   } catch {
     try {
       await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        files: ["content.js"],
+        target: { tabId: tab.id, allFrames: true },
+        files: ["frames.js", "content.js"],
       });
       await new Promise((r) => setTimeout(r, 150));
     } catch (err) {
@@ -33,7 +33,7 @@ async function toggleToolbar(tab) {
     }
   }
 
-  chrome.tabs.sendMessage(tab.id, { type: "TOGGLE_TOOLBAR" });
+  chrome.tabs.sendMessage(tab.id, { type: "TOGGLE_TOOLBAR" }, { frameId: 0 });
 }
 
 // Keyboard shortcut
@@ -44,8 +44,27 @@ chrome.commands.onCommand.addListener(async (command) => {
   }
 });
 
-// Messages from content script
+// The extension channel keeps selections, shortcuts and microphone triggers
+// out of page scripts. Always route within the sender's own tab.
+chrome.runtime.onMessage.addListener((msg, sender) => {
+  if (!sender.tab || sender.id !== chrome.runtime.id) return;
+  const top = sender.frameId === 0;
+  let destination;
+  if (msg.type === "VA_STATE" && top) destination = msg.frameId ? { frameId: msg.frameId } : {};
+  if (msg.type === "VA_CHILD" && !top) destination = { frameId: 0 };
+  if (msg.type === "VA_UP" && !top && msg.route?.length) {
+    destination = msg.route.length === 1 ? { frameId: 0 } : {};
+  }
+  if (destination) {
+    // The target may be navigating or not yet injected.
+    const payload = msg.type === "VA_CHILD" ? { ...msg, frameId: sender.frameId } : msg;
+    chrome.tabs.sendMessage(sender.tab.id, payload, destination).catch(() => {});
+  }
+});
+
+// Messages from the top-level content script
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (sender.frameId !== 0) return;
   if (msg.type === "SAVE_SCREENSHOT") {
     chrome.downloads.download({
       url: msg.dataUrl,

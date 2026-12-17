@@ -34,7 +34,7 @@ async function init() {
 
   // Get toolbar state from content script
   try {
-    const resp = await chrome.tabs.sendMessage(tab.id, { type: "GET_STATE" });
+    const resp = await chrome.tabs.sendMessage(tab.id, { type: "GET_STATE" }, { frameId: 0 });
     toolbarVisible = !!resp?.toolbarVisible;
   } catch {
     toolbarVisible = false;
@@ -47,17 +47,17 @@ toggleBtn.addEventListener("click", async () => {
 
   // Ensure content script is loaded
   try {
-    await chrome.tabs.sendMessage(currentTab.id, { type: "PING" });
+    await chrome.tabs.sendMessage(currentTab.id, { type: "PING" }, { frameId: 0 });
   } catch {
     await chrome.scripting.executeScript({
-      target: { tabId: currentTab.id },
-      files: ["content.js"],
+      target: { tabId: currentTab.id, allFrames: true },
+      files: ["frames.js", "content.js"],
     });
     await new Promise((r) => setTimeout(r, 150));
   }
 
   const action = toolbarVisible ? "HIDE_TOOLBAR" : "SHOW_TOOLBAR";
-  await chrome.tabs.sendMessage(currentTab.id, { type: action });
+  await chrome.tabs.sendMessage(currentTab.id, { type: action }, { frameId: 0 });
   toolbarVisible = !toolbarVisible;
   updateToggleBtn();
 });

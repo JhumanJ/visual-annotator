@@ -1,5 +1,5 @@
 /**
- * Visual Annotator — Content Script (v1.0.0)
+ * Visual Annotator — Content Script
  *
  * Universal annotation toolbar for any web page.
  * Click elements, add comments, copy as structured markdown.
@@ -16,6 +16,7 @@
   // ─── Constants ───────────────────────────────────────────────────────
 
   const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+  const isTop = window === window.top;
   const TEXT_MAX = 200;
   const Z_HIGHLIGHT = 2147483644;
   const Z_MARKERS = 2147483645;
@@ -46,7 +47,7 @@
   const historyKey = "annotationHistory:" + location.origin;
   let copyingAnnotations = false;
   const annotationsKey = "savedAnnotations:" + location.origin;
-  const annotationsReady = chrome.storage.local.get(annotationsKey).then((result) => {
+  const annotationsReady = isTop && chrome.storage.local.get(annotationsKey).then((result) => {
     annotations = (result[annotationsKey] || []).map((a) => ({ ...a, element: null }));
     nextId = Math.max(0, ...annotations.map((a) => a.id)) + 1;
     if (annotations.length) showToolbar();
@@ -80,7 +81,10 @@
   let highlightEl = null;
   let tooltipEl = null;
   let markersContainer = null;
+  const markerByNote = new Map();
   let popupHost = null;
+  let popupFrame = null;
+  let frameBlocked = false;
   let globalStyleEl = null;
 
   // Console capture
@@ -343,6 +347,7 @@
   display: block; width: 100%; max-height: 180px;
   object-fit: contain; background: var(--bg2);
 }
+.saved-screenshot { padding:7px 30px 7px 9px; font-size:12px; color:var(--muted); }
 .screenshot-remove {
   position: absolute; top: 4px; right: 4px;
   width: 20px; height: 20px; border-radius: 50%; border: none;
@@ -422,7 +427,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
 
   // ─── Message Handling ────────────────────────────────────────────────
 
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (isTop) chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg.type === "TOGGLE_TOOLBAR") toggleToolbar();
     if (msg.type === "SHOW_TOOLBAR") { if (!toolbarVisible) showToolbar(); }
     if (msg.type === "HIDE_TOOLBAR") hideToolbar();
@@ -437,15 +442,12 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     if (!isAnnotating) toggleAnnotateMode();
   }
 
-  function showToolbar() {
-    if (toolbarVisible) return;
-    toolbarVisible = true;
-
+  function ensurePicker() {
     // Global styles
     if (!globalStyleEl) {
       globalStyleEl = document.createElement("style");
       globalStyleEl.id = "va-global";
-      globalStyleEl.textContent = GLOBAL_CSS;
+      globalStyleEl.textContent = isTop ? GLOBAL_CSS : "body.va-annotating, body.va-annotating * { cursor: crosshair !important; }";
       document.head.appendChild(globalStyleEl);
     }
 
@@ -454,7 +456,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
       highlightEl = document.createElement("div");
       highlightEl.setAttribute("data-va", "highlight");
       Object.assign(highlightEl.style, {
-        position: "fixed", pointerEvents: "none", zIndex: Z_HIGHLIGHT,
+        position: "fixed", pointerEvents: "none", zIndex: Z_HIGHLIGHT, boxSizing: "border-box",
         border: "2px solid rgba(99,102,241,0.7)", background: "rgba(99,102,241,0.08)",
         borderRadius: "3px", transition: "all 0.06s ease", display: "none",
       });
@@ -473,6 +475,12 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
       });
       document.body.appendChild(tooltipEl);
     }
+  }
+
+  function showToolbar() {
+    if (toolbarVisible) return;
+    toolbarVisible = true;
+    ensurePicker();
 
     // Markers
     if (!markersContainer) {
@@ -552,6 +560,8 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     if (toolbarHost) toolbarHost.style.display = "none";
     if (highlightEl) highlightEl.style.display = "none";
     if (tooltipEl) tooltipEl.style.display = "none";
+    markersContainer?.replaceChildren();
+    markerByNote.clear();
     closePopup();
   }
 
@@ -640,36 +650,53 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
   // ─── Annotate Mode ──────────────────────────────────────────────────
 
   function toggleAnnotateMode() {
-    isAnnotating = !isAnnotating;
+    setAnnotateMode(!isAnnotating);
+    publishState();
+  }
+
+  function clearHover() {
+    hoverStack = [];
+    hideHighlight();
+    hideTooltip();
+  }
+
+  function onMouseOut(e) {
+    if (!e.relatedTarget || e.relatedTarget.tagName === "IFRAME") clearHover();
+  }
+
+  function setAnnotateMode(enabled) {
+    if (enabled === isAnnotating) return;
+    if (enabled) ensurePicker();
+    isAnnotating = enabled;
     annotateBtn?.classList.toggle("active", isAnnotating);
     document.body.classList.toggle("va-annotating", isAnnotating);
 
     if (isAnnotating) {
       document.addEventListener("mousemove", onMouseMove, true);
+      document.addEventListener("mouseout", onMouseOut, true);
       document.addEventListener("click", onClick, true);
       document.addEventListener("wheel", onWheel, { passive: false, capture: true });
       document.addEventListener("keydown", onAnnotateKeyDown, true);
     } else {
       document.removeEventListener("mousemove", onMouseMove, true);
+      document.removeEventListener("mouseout", onMouseOut, true);
       document.removeEventListener("click", onClick, true);
       document.removeEventListener("wheel", onWheel, { capture: true });
       document.removeEventListener("keydown", onAnnotateKeyDown, true);
-      hideHighlight();
-      hideTooltip();
+      clearHover();
     }
   }
 
   function onMouseMove(e) {
-    if (popupHost) return;
-    if (isOurs(e.target)) { hideHighlight(); hideTooltip(); return; }
+    if (popupHost || frameBlocked) return;
+    if (isOurs(e.target)) return clearHover();
 
     highlightEl.style.display = "none";
     const el = document.elementFromPoint(e.clientX, e.clientY);
     highlightEl.style.display = "";
 
-    if (!el || el === document.body || el === document.documentElement || isOurs(el)) {
-      hideHighlight(); hideTooltip(); return;
-    }
+    if (!el || el === document.body || el === document.documentElement || isOurs(el)
+        || el.tagName === "IFRAME" || el.tagName === "FRAME") return clearHover();
 
     hoverStack = [];
     let cur = el;
@@ -695,20 +722,28 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
   }
 
   function onClick(e) {
-    if (!e.isTrusted || isOurs(e.target) || popupHost) return;
+    if (!e.isTrusted || isOurs(e.target) || popupHost || frameBlocked || !isContextValid()) return;
     e.preventDefault(); e.stopPropagation();
 
-    const el = hoverStack[stackIdx];
-    if (!el) return;
-
-    hideHighlight(); hideTooltip();
+    const el = hoverStack[0] === e.target ? hoverStack[stackIdx] : e.target;
+    clearHover();
+    if (!el || el === document.body || el === document.documentElement) return;
+    if (!isTop) {
+      const pick = { ...describeElement(el), rect: el.getBoundingClientRect().toJSON(), frames: [] };
+      getComponentContext(el).then(componentContext => {
+        if (isAnnotating && !frameBlocked && el.isConnected) bridge.pick({ ...pick, componentContext }, el);
+      });
+      return;
+    }
     const existing = annotations.find((a) => a.element === el);
     showPopup(el, existing || null, autoDictationEnabled);
   }
 
   function onAnnotateKeyDown(e) {
-    if (e.key === "Escape") {
-      if (popupHost) { closePopup(); } else { toggleAnnotateMode(); }
+    if (e.key === "Escape" && e.isTrusted) {
+      if (!isTop) bridge.action("escape");
+      else if (popupHost) closePopup();
+      else toggleAnnotateMode();
       e.preventDefault();
     }
   }
@@ -876,8 +911,10 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     return { start, submitNote, destroy() { events.abort(); reset(); } };
   }
 
-  function showPopup(el, existing, autoStart = false) {
-    closePopup();
+  function showPopup(el, existing, autoStart = false, frameTarget = null) {
+    closePopup(false);
+    popupFrame = frameTarget;
+    const targetRect = () => el ? el.getBoundingClientRect() : DOMRect.fromRect(frameTarget.rect);
     currentScreenshot = existing?.screenshot || null;
     currentScreenshotPath = existing?.screenshotPath || null;
 
@@ -885,7 +922,8 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     popupHost.setAttribute("data-va", "popup");
     // Keep the popup inside the modal's DOM subtree so focus traps and
     // dismissable layers treat annotation controls as inside interactions.
-    const modal = el.closest('dialog, [role="dialog"], [role="alertdialog"]');
+    const anchor = el || document.querySelector(frameTarget.frames[0].selector);
+    const modal = anchor?.closest('dialog, [role="dialog"], [role="alertdialog"]');
     const popupParent = modal || document.body;
     popupHost.style.pointerEvents = "auto";
     for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "focusin", "focusout"]) {
@@ -897,10 +935,10 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     style.textContent = POPUP_CSS;
     shadow.appendChild(style);
 
-    const tag = el.tagName.toLowerCase();
-    const idAttr = el.id ? `#${el.id}` : "";
-    const clsAttr = el.classList.length ? `.${Array.from(el.classList).slice(0, 2).join(".")}` : "";
-    const label = `<${tag}${idAttr}${clsAttr}>`;
+    const tag = el ? el.tagName.toLowerCase() : frameTarget.tag;
+    const id = el ? el.id : frameTarget.idAttr;
+    const classes = el ? Array.from(el.classList) : frameTarget.classes;
+    const label = `<${tag}${id ? "#" + id : ""}${classes.length ? "." + classes.slice(0, 2).join(".") : ""}>`;
 
     const comment = existing?.comment || "";
 
@@ -934,7 +972,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     shadow.appendChild(popup);
 
     const q = (s) => shadow.querySelector(s);
-    const componentContext = getComponentContext(el);
+    const componentContext = el ? getComponentContext(el) : Promise.resolve(frameTarget.componentContext);
     componentContext.then((context) => {
       if (!context || popupHost !== shadow.host) return;
       const icon = q(".element-icon");
@@ -961,9 +999,19 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     // Screenshot slot rendering
     function renderScreenshotSlot() {
       const slot = q("#ss-slot");
-      q("#ss-capture").title = currentScreenshot ? "Retake screenshot" : "Screenshot";
-      if (currentScreenshot) {
-        slot.innerHTML = `<div class="screenshot-preview"><img src="${currentScreenshot}"><button class="screenshot-remove" id="ss-remove" aria-label="Remove screenshot">×</button></div>`;
+      const attached = currentScreenshot || currentScreenshotPath;
+      q("#ss-capture").title = attached ? "Retake screenshot" : "Screenshot";
+      if (attached) {
+        slot.innerHTML = `<div class="screenshot-preview"><button class="screenshot-remove" id="ss-remove" aria-label="Remove screenshot">×</button></div>`;
+        const preview = q(".screenshot-preview");
+        if (currentScreenshot) {
+          const image = new Image();
+          image.src = currentScreenshot;
+          preview.prepend(image);
+        } else {
+          preview.classList.add("saved-screenshot");
+          preview.prepend("Screenshot saved");
+        }
         q("#ss-remove").addEventListener("click", () => {
           currentScreenshot = currentScreenshotPath = null;
           renderScreenshotSlot();
@@ -975,9 +1023,13 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     }
     q("#ss-capture").addEventListener("click", () => takeScreenshot());
     async function takeScreenshot(onVisible) {
+      if (frameTarget && (frameTarget.url !== location.href || frameTarget.unavailable)) {
+        q("#voice-status").textContent = "Return to the selected element to capture it.";
+        return;
+      }
       q("#ss-capture").disabled = true;
       shadow.host.style.visibility = "hidden";
-      const dataUrl = await captureScreenshot(el);
+      const dataUrl = await captureScreenshot(targetRect);
       if (popupHost !== shadow.host) return;
       shadow.host.style.visibility = "";
       focusComment();
@@ -1024,10 +1076,11 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
       e.stopPropagation();
     });
 
+    publishState();
     // Position popup near element
-    const rect = el.getBoundingClientRect();
+    const rect = targetRect();
     let px = rect.right + 12;
-    let py = rect.top;
+    let py = Math.max(8, rect.top);
     if (px + 340 > window.innerWidth) px = Math.max(8, rect.left - 340);
     if (py + 420 > window.innerHeight) py = Math.max(8, window.innerHeight - 420);
     Object.assign(popupHost.style, { position: "fixed", zIndex: Z_POPUP, left: `${px}px`, top: `${py}px` });
@@ -1053,17 +1106,32 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
       input.setSelectionRange(input.value.length, input.value.length);
       voice.start();
     };
-    if (autoScreenshotEnabled && !currentScreenshot) takeScreenshot(startIfEnabled);
+    if (autoScreenshotEnabled && !currentScreenshot && !currentScreenshotPath) takeScreenshot(startIfEnabled);
     else startIfEnabled();
   }
 
-  function closePopup() {
+  function closePopup(notify = true) {
     dictation?.destroy();
     dictation = null;
     popupHost?.remove();
     popupHost = null;
+    popupFrame = null;
     currentScreenshot = null;
     currentScreenshotPath = null;
+    if (notify) publishState();
+  }
+
+  function describeElement(el) {
+    return {
+      selector: genSelector(el),
+      tag: el.tagName.toLowerCase(),
+      idAttr: el.id || null,
+      classes: Array.from(el.classList),
+      text: (el.textContent || "").slice(0, TEXT_MAX).trim().replace(/\s+/g, " "),
+      accessibility: getAccessibilityContext(el),
+      shopifySection: detectShopifySection(el),
+      keyStyles: getKeyStyles(el),
+    };
   }
 
   async function submitAnnotation(el, existing, shadow, contextPromise) {
@@ -1072,39 +1140,22 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     const componentContext = (await contextPromise) ?? existing?.componentContext ?? null;
     // The popup may have been dismissed while metadata was being read.
     if (popupHost !== shadow.host) return;
-    const rect = el.getBoundingClientRect();
-
-    if (existing) {
-      existing.componentContext = componentContext;
-      existing.accessibility = getAccessibilityContext(el);
-      existing.comment = comment;
-      existing.screenshot = currentScreenshot;
-      existing.screenshotPath = currentScreenshotPath;
-    } else {
-      annotations.push({
-        id: nextId++,
-        componentContext,
-        accessibility: getAccessibilityContext(el),
-        element: el,
-        selector: genSelector(el),
-        tag: el.tagName.toLowerCase(),
-        idAttr: el.id || null,
-        classes: Array.from(el.classList),
-        text: (el.textContent || "").slice(0, TEXT_MAX).trim().replace(/\s+/g, " "),
-        rect: {
-          x: Math.round(rect.x + window.scrollX),
-          y: Math.round(rect.y + window.scrollY),
-          width: Math.round(rect.width),
-          height: Math.round(rect.height),
-        },
-        url: window.location.href,
-        comment,
-        screenshot: currentScreenshot,
-        screenshotPath: currentScreenshotPath,
-        shopifySection: detectShopifySection(el),
-        keyStyles: getKeyStyles(el),
-      });
-    }
+    const details = el ? describeElement(el) : popupFrame;
+    const rect = el ? el.getBoundingClientRect() : details.rect;
+    const note = existing || { id: nextId++, url: popupFrame?.url || location.href };
+    Object.assign(note, {
+      selector: details.selector, tag: details.tag, idAttr: details.idAttr,
+      classes: details.classes, text: details.text, accessibility: details.accessibility,
+      shopifySection: details.shopifySection, keyStyles: details.keyStyles,
+      element: el, componentContext, comment,
+      rect: {
+        x: Math.round(rect.x + window.scrollX), y: Math.round(rect.y + window.scrollY),
+        width: Math.round(rect.width), height: Math.round(rect.height),
+      },
+      screenshot: currentScreenshot, screenshotPath: currentScreenshotPath,
+    });
+    if (details.frames) note.frames = details.frames;
+    if (!existing) annotations.push(note);
 
     saveAnnotations();
     closePopup();
@@ -1114,33 +1165,109 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     if (autoCopyEnabled) copyMarkdown({ offerClear: false });
   }
 
-  // ─── Markers ─────────────────────────────────────────────────────────
+  // ─── Frames and markers ──────────────────────────────────────────────
+
+  function sameFrames(a, b) {
+    return a?.length === b.length && a.every((f, index) =>
+      f.selector === b[index].selector && f.url === b[index].url);
+  }
+
+  // Children need only the selectors to measure. Comments, screenshots and
+  // the rest of the batch never leave the top document.
+  function publishState(frameId) {
+    if (!isTop) return;
+    const targets = [];
+    if (toolbarVisible) {
+      for (const a of annotations) {
+        if (a.frames && a.url === location.href) {
+          targets.push({ id: a.id, selector: a.selector, url: a.frames.at(-1).url });
+        }
+      }
+      if (popupFrame && popupFrame.url === location.href) {
+        targets.push({ id: "popup", selector: popupFrame.selector, url: popupFrame.frames.at(-1).url });
+      }
+    }
+    bridge.publish({ visible: toolbarVisible, active: isAnnotating, blocked: !!popupHost, targets }, frameId);
+  }
+
+  const bridge = createFrameBridge({
+    selectorFor: genSelector,
+    schedule: scheduleSyncMarkers,
+    onState(state) {
+      toolbarVisible = state.visible;
+      frameBlocked = state.blocked;
+      setAnnotateMode(state.active);
+      if (frameBlocked) clearHover();
+    },
+    onAction(name, frameId) {
+      if (!toolbarVisible) return;
+      if (name === "ready") return publishState(frameId);
+      if (name === "escape" && popupHost) closePopup();
+      else if (name === "escape" && isAnnotating) toggleAnnotateMode();
+      else if (name === "annotate" && !isAnnotating && !popupHost) toggleAnnotateMode();
+    },
+    onPick(pick) {
+      if (!toolbarVisible || !isAnnotating || popupHost || document.hidden) return;
+      clearHover();
+      pick.url = location.href;
+      const existing = annotations.find(a => a.url === pick.url &&
+        pick.matchingIds.includes(a.id) && sameFrames(a.frames, pick.frames));
+      showPopup(null, existing, autoDictationEnabled, pick);
+    },
+  });
 
   function syncMarkers() {
-    if (!markersContainer) return;
-    markersContainer.innerHTML = "";
+    const locations = bridge.refresh();
+    if (!isTop || !markersContainer || !toolbarVisible) return;
+    publishState();
+    if (popupFrame) {
+      const current = locations.find(l => l.id === "popup" && sameFrames(popupFrame.frames, l.frames));
+      if (current) popupFrame.rect = current.rect;
+      popupFrame.unavailable = !current;
+    }
+    const remaining = new Set(markerByNote.keys());
 
     annotations.forEach((a, i) => {
       if (pageKey(a.url) !== pageKey(location.href)) return;
-      if (!a.element || !document.contains(a.element)) {
-        try { a.element = document.querySelector(a.selector); } catch { return; }
+      let r;
+      if (a.frames) {
+        const location = locations.find(l => l.id === a.id && sameFrames(a.frames, l.frames));
+        if (!location) return;
+        r = DOMRect.fromRect(location.rect);
+      } else {
+        if (!a.element || !document.contains(a.element)) {
+          try { a.element = document.querySelector(a.selector); } catch { return; }
+        }
+        if (!a.element || isOurs(a.element)) return;
+        r = a.element.getBoundingClientRect();
       }
-      if (!a.element || isOurs(a.element)) return;
-      const r = a.element.getBoundingClientRect();
-      const marker = document.createElement("div");
-      marker.className = `va-marker${a.screenshot ? " has-screenshot" : ""}`;
-      marker.textContent = String(i + 1);
+      remaining.delete(a);
+      let marker = markerByNote.get(a);
+      if (!marker) {
+        marker = document.createElement("div");
+        marker.addEventListener("click", (e) => {
+          e.stopPropagation();
+          showPopup(a.element, a, false, a.frames ? { ...a, rect: marker.targetRect } : null);
+        });
+        markerByNote.set(a, marker);
+        markersContainer.appendChild(marker);
+      }
+      marker.targetRect = r;
+      marker.className = `va-marker${a.screenshot || a.screenshotPath ? " has-screenshot" : ""}`;
+      if (marker.textContent !== String(i + 1)) marker.textContent = String(i + 1);
       marker.style.left = `${r.right + window.scrollX - 12}px`;
       marker.style.top = `${r.top + window.scrollY - 12}px`;
-      marker.addEventListener("click", (e) => { e.stopPropagation(); showPopup(a.element, a); });
-      markersContainer.appendChild(marker);
     });
+    for (const note of remaining) {
+      markerByNote.get(note).remove();
+      markerByNote.delete(note);
+    }
   }
 
   let syncTimer = null;
   function scheduleSyncMarkers() {
-    if (syncTimer) return;
-    syncTimer = requestAnimationFrame(() => { syncTimer = null; if (toolbarVisible) syncMarkers(); });
+    if (syncTimer || (!(isTop && toolbarVisible) && !bridge.needsRefresh())) return;
+    syncTimer = requestAnimationFrame(() => { syncTimer = null; syncMarkers(); });
   }
   window.addEventListener("scroll", scheduleSyncMarkers, true);
   window.addEventListener("resize", scheduleSyncMarkers);
@@ -1148,9 +1275,10 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
   const pageObserver = new MutationObserver((mutations) => {
     if (mutations.some((m) => !isOurs(m.target))) scheduleSyncMarkers();
   });
-  pageObserver.observe(document.body, { childList: true, subtree: true });
+  pageObserver.observe(document.documentElement, { childList: true, subtree: true });
   window.addEventListener("popstate", scheduleSyncMarkers);
   window.addEventListener("hashchange", scheduleSyncMarkers);
+  window.navigation?.addEventListener("currententrychange", scheduleSyncMarkers);
 
   // ─── Shopify Section Detection ───────────────────────────────────────
 
@@ -1175,6 +1303,12 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
 
   function genSelector(el) {
     if (el.id && /^[a-zA-Z][\w-]*$/.test(el.id)) return `#${el.id}`;
+    for (const attr of ["data-testid", "data-test", "name"]) {
+      const value = el.getAttribute(attr);
+      if (!value) continue;
+      const sel = `${el.localName}[${attr}="${CSS.escape(value)}"]`;
+      if (document.querySelectorAll(sel).length === 1) return sel;
+    }
     if (el.classList.length) {
       const cls = Array.from(el.classList).filter((c) => /^[a-zA-Z][\w-]*$/.test(c));
       if (cls.length) {
@@ -1227,7 +1361,7 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     try { return !!chrome.runtime?.id; } catch { return false; }
   }
 
-  async function captureScreenshot(el) {
+  async function captureScreenshot(targetRect) {
     if (!isContextValid()) {
       alert("Visual Annotator was updated. Please reload the page.");
       return null;
@@ -1240,10 +1374,11 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
 
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 
+      const rect = targetRect();
       const resp = await chrome.runtime.sendMessage({ type: "CAPTURE_SCREENSHOT" });
       if (!resp?.dataUrl) throw new Error("No screenshot");
 
-      const cropped = await cropToElement(resp.dataUrl, el);
+      const cropped = await cropToElement(resp.dataUrl, rect);
 
       if (toolbarHost) toolbarHost.style.display = "";
       if (markersContainer) markersContainer.style.display = "";
@@ -1256,12 +1391,11 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
     }
   }
 
-  function cropToElement(dataUrl, el) {
+  function cropToElement(dataUrl, r) {
     return new Promise((resolve) => {
       const img = new Image();
       img.onload = () => {
-        const dpr = window.devicePixelRatio || 1;
-        const r = el.getBoundingClientRect();
+        const dpr = img.naturalWidth / window.innerWidth;
         const pad = 20;
         const x1 = Math.max(0, r.left - pad), y1 = Math.max(0, r.top - pad);
         const x2 = Math.min(window.innerWidth, r.right + pad);
@@ -1328,6 +1462,9 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
       }
       if (a.shopifySection?.file) md += `- **Shopify Section:** \`${a.shopifySection.file}\`\n`;
       if (a.url) md += `- **URL:** ${a.url}\n`;
+      for (const frame of a.frames || []) {
+        md += `- **Iframe:** \`${frame.selector}\` (${frame.url})\n`;
+      }
       md += `- **Element:** \`<${a.tag}${a.idAttr ? ` id="${a.idAttr}"` : ""}${a.classes.length ? ` class="${a.classes.join(" ")}"` : ""}>\`\n`;
       md += `- **Selector:** \`${a.selector}\`\n`;
       if (a.text) md += `- **Text:** "${a.text.slice(0, 100)}${a.text.length > 100 ? "..." : ""}"\n`;
@@ -1547,12 +1684,14 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
   // ─── Console Capture ─────────────────────────────────────────────────
 
   // Inject page-level script to intercept console calls
-  const captureScript = document.createElement("script");
-  captureScript.src = chrome.runtime.getURL("console-capture.js");
-  document.documentElement.appendChild(captureScript);
-  captureScript.onload = () => captureScript.remove();
+  if (isTop) {
+    const captureScript = document.createElement("script");
+    captureScript.src = chrome.runtime.getURL("console-capture.js");
+    document.documentElement.appendChild(captureScript);
+    captureScript.onload = () => captureScript.remove();
+  }
 
-  window.addEventListener("message", (e) => {
+  if (isTop) window.addEventListener("message", (e) => {
     if (e.data?.type === "__VA_CONSOLE__") {
       consoleLogs.push({ level: e.data.level, text: e.data.parts.join(" "), ts: e.data.ts });
       if (e.data.level === "error" && consoleBtn) {
@@ -1614,15 +1753,20 @@ body.va-annotating, body.va-annotating * { cursor: crosshair !important; }
   // ─── Global Keyboard Shortcuts ──────────────────────────────────────
 
   document.addEventListener("keydown", (e) => {
-    if (!toolbarVisible || isAnnotating || popupHost || !e.isTrusted) return;
+    if (!toolbarVisible || isAnnotating || popupHost || frameBlocked || !e.isTrusted) return;
     if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable) return;
     const k = e.key.toLowerCase();
-    if (k === "a" && !e.metaKey && !e.ctrlKey) { toggleAnnotateMode(); e.preventDefault(); }
-    if (k === "x" && !e.metaKey && !e.ctrlKey) { clearAll(); e.preventDefault(); }
+    if (k === "a" && !e.metaKey && !e.ctrlKey) {
+      if (isTop) toggleAnnotateMode();
+      else bridge.action("annotate");
+      e.preventDefault();
+    }
+    if (isTop && k === "x" && !e.metaKey && !e.ctrlKey) { clearAll(); e.preventDefault(); }
   });
 
   // ─── Settings ────────────────────────────────────────────────────────
 
+  if (!isTop) return;
   chrome.storage.local.get(["alwaysOn", "autoCopy", "autoScreenshot", "autoDictation"], (result) => {
     if (result.alwaysOn) showToolbar();
     autoCopyEnabled = !!result.autoCopy;

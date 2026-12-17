@@ -16,7 +16,7 @@ const host = join(tmp, "run");
 
 let context, page;
 try {
-  for (const file of ["manifest.json","auto-dictation.js","audio.js","audio.html","pcm.js","popup.html","popup.js","dictation.html","console-capture.js","vue-context.js","icons/icon16.png","icons/icon48.png","icons/icon128.png"])
+  for (const file of ["manifest.json","frames.js","auto-dictation.js","audio.js","audio.html","pcm.js","popup.html","popup.js","dictation.html","console-capture.js","vue-context.js","icons/icon16.png","icons/icon48.png","icons/icon128.png"])
     copyFileSync(file, join(ext,file));
   // Make the shadow root inspectable for the assertions in this test copy only.
   if (process.env.TEST_CLOSED_SHADOW) copyFileSync("content.js", join(ext,"content.js"));
@@ -81,13 +81,65 @@ try {
         chrome.dom.openOrClosedShadowRoot(document.querySelector("[data-va=popup]")).querySelector("#comment").value });
       return result.result;
     });
-    for (let n=0; n<50 && (await readStatus()) !== "Réduire"; n++) await new Promise(resolve=>setTimeout(resolve,100));
-    assert.equal(await readStatus(),"Réduire");
-    await page.keyboard.press("Enter");
-    await page.locator("[data-va=popup]").waitFor({state:"detached"});
+    async function finishDictation() {
+      for (let n=0; n<50 && (await readStatus()) !== "Réduire"; n++) await new Promise(resolve=>setTimeout(resolve,100));
+      assert.equal(await readStatus(),"Réduire");
+      await page.keyboard.press("Enter");
+      await page.locator("[data-va=popup]").waitFor({state:"detached"});
+    }
+    await finishDictation();
     assert.equal((await saved())[0].comment, "Réduire la marge.");
     assert.equal(readFileSync((await saved())[0].screenshotPath).subarray(1,4).toString(),"PNG");
     console.log("PASS unchanged production content script, automatic screenshot, closed shadow and Enter");
+
+    await page.route("https://fixture.test/preview", route => route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html><button id="frame-target" aria-label="Annotate this"
+        style="position:absolute;left:64px;top:96px;width:160px;height:80px;
+               border:0;background:rgb(25,191,113)"></button>`,
+    }));
+    await page.evaluate(() => {
+      const frame = document.createElement("iframe");
+      frame.id = "preview";
+      frame.src = "/preview";
+      frame.style.cssText = "position:absolute;left:354px;top:143px;width:420px;height:300px;" +
+        "margin:11px 21px;border:8px solid;transform-origin:top left;transform:scale(.75)";
+      document.body.append(frame);
+    });
+    const preview = page.frameLocator("#preview");
+    const target = preview.locator("#frame-target");
+    await target.waitFor();
+    // Keep successive captures apart to respect Chrome's captureVisibleTab quota.
+    await new Promise(resolve => setTimeout(resolve, 550));
+    const box = await target.boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.click(x, y);
+    await page.locator("[data-va=popup]").waitFor();
+    assert.equal(await page.locator("[data-va=popup]").count(), 1);
+    assert.equal(await preview.locator("[data-va=popup], [data-va=toolbar]").count(), 0);
+    await finishDictation();
+    const notes = await saved();
+    assert.deepEqual(notes.map(n => n.selector), ["#one", "#frame-target"]);
+    assert.equal(notes[1].comment, "Réduire la marge.");
+    const png = readFileSync(notes[1].screenshotPath).toString("base64");
+    const crop = await page.evaluate(async data => {
+      const img = new Image();
+      img.src = "data:image/png;base64," + data;
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0);
+      return {
+        width: img.width / devicePixelRatio, height: img.height / devicePixelRatio,
+        center: [...ctx.getImageData(img.width / 2, img.height / 2, 1, 1).data],
+      };
+    }, png);
+    // The screenshot includes 20 CSS pixels of padding on each side.
+    assert.deepEqual(crop, { width: box.width + 40, height: box.height + 40, center: [25, 191, 113, 255] });
+    console.log("PASS dynamic iframe, single parent dictation, Enter and scaled screenshot crop");
   } else {
     const checkRow = async () => {
       const screenshot = page.getByRole("button", { name: "Screenshot", exact: true });
